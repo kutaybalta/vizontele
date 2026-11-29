@@ -81,11 +81,11 @@ describe('M1 — instance skeleton', () => {
       code: 'invalid-state',
       recoverable: false,
     });
-    expect(captureThrow(() => party.sendChat('hi'))).toMatchObject({
+    expect(captureThrow(() => party.setMuted(true))).toMatchObject({
       code: 'invalid-state',
       recoverable: false,
     });
-    expect(captureThrow(() => party.setMuted(true))).toMatchObject({
+    expect(captureThrow(() => party.setQuality('high'))).toMatchObject({
       code: 'invalid-state',
       recoverable: false,
     });

@@ -12,8 +12,11 @@ import { DEFAULT_ICE_SERVERS } from './ice.js';
 import { createPeer } from './peer.js';
 import type { DataConnectionInstance, PeerInstance } from './peer.js';
 import { HANDSHAKE_TIMEOUT_MS, HELLO_ERROR_CLOSE_MS } from './auth.js';
+import { truncateChatText } from './chat.js';
 import {
   PROTOCOL_VERSION,
+  chatStoreToWire,
+  chatWireToStore,
   isGuestHello,
   isHelloError,
   isHostHello,
@@ -24,6 +27,7 @@ import {
 import { generateSecret, makeInvite, normalizeSecret, parseJoinInvite } from './signaling.js';
 import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
 import type {
+  ChatMessage,
   ErrorCode,
   ErrorInfo,
   Invite,
@@ -31,6 +35,7 @@ import type {
   Message,
   Quality,
   State,
+  SystemMessage,
   WatchParty,
   WatchPartyOptions,
 } from './types.js';
@@ -404,6 +409,8 @@ class WatchPartyImpl implements WatchParty {
         this._role = 'guest';
         this._guestInvite = parsed;
         this.setState('connected');
+        this.emitSystem('joined');
+        this._conn?.on('data', (raw) => this.handleDataMessage(raw));
         // Post-session: a dropped data connection starts `reconnecting` (M5).
         // The ≤5 re-dial retry loop lands in Phase 7.
         this._conn?.on('close', () => {
@@ -530,6 +537,7 @@ class WatchPartyImpl implements WatchParty {
         return;
       }
       if (this._guestAdmitted) {
+        this.emitSystem('room-full');
         sendHelloError(conn, 'room-full');
         return;
       }
@@ -539,6 +547,8 @@ class WatchPartyImpl implements WatchParty {
       this._conn = conn;
       conn.send(makeHostHello());
       this.setState('connected');
+      this.emitSystem('joined');
+      conn.on('data', (raw) => this.handleDataMessage(raw));
     });
 
     conn.on('close', () => {
@@ -546,9 +556,32 @@ class WatchPartyImpl implements WatchParty {
       if (this._conn === conn) {
         this._conn = null;
         this._guestAdmitted = false;
+        this.emitSystem('left');
         this.setState('connecting'); // host returns to waiting for a guest
       }
     });
+  }
+
+  /** Dispatch post-handshake data messages: chat (and `ctrl` in Phase 3). */
+  private handleDataMessage(raw: unknown): void {
+    const chat = chatWireToStore(raw);
+    if (chat) {
+      chat.text = truncateChatText(chat.text); // truncate on receipt
+      this._messages.push(chat);
+      this.emitter.emit('chat', chat);
+    }
+  }
+
+  /** Emit a local-only system message (joined / left / room-full). */
+  private emitSystem(event: SystemMessage['event']): void {
+    const message: SystemMessage = {
+      id: crypto.randomUUID(),
+      kind: 'system',
+      event,
+      ts: Date.now(),
+    };
+    this._messages.push(message);
+    this.emitter.emit('system', message);
   }
 
   /** Settle an initial lifecycle failure: recoverable → idle; non-recoverable → failed. */
@@ -628,8 +661,24 @@ class WatchPartyImpl implements WatchParty {
   // ── chat ─────────────────────────────────────────────────────────────────
   // Implemented in Phase 2.
 
-  sendChat(_text: string): void {
-    throw invalidState('sendChat() is not implemented yet');
+  sendChat(text: string): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._state !== 'connected' && this._state !== 'live') {
+      this.emitter.emit('error', errorInfo('not-connected', 'Not connected yet'));
+      return;
+    }
+    const message: ChatMessage = {
+      id: crypto.randomUUID(),
+      kind: 'chat',
+      from: this._role as 'host' | 'guest',
+      text: truncateChatText(text),
+      ts: Date.now(),
+    };
+    this._messages.push(message);
+    this.emitter.emit('chat', message);
+    this._conn?.send(chatStoreToWire(message));
   }
 
   // ── quality ──────────────────────────────────────────────────────────────

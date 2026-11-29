@@ -4,6 +4,8 @@
  * (`type`) messages to store (`kind`) messages.
  */
 
+import type { ChatMessage } from './types.js';
+
 export const PROTOCOL_VERSION = 1;
 
 export interface GuestHelloMessage {
@@ -85,4 +87,27 @@ export function isHelloError(msg: unknown): msg is HelloErrorMessage {
     m.type === 'hello-error' &&
     (m.reason === 'auth-failed' || m.reason === 'version-mismatch' || m.reason === 'room-full')
   );
+}
+
+// ── Chat wire <-> store mapping ─────────────────────────────────────────────
+
+/** Map a received wire `chat` message to a store `ChatMessage`, or null. */
+export function chatWireToStore(msg: unknown): ChatMessage | null {
+  const m = msg as Record<string, unknown> | null;
+  if (
+    !m ||
+    m.type !== 'chat' ||
+    typeof m.id !== 'string' ||
+    (m.from !== 'host' && m.from !== 'guest') ||
+    typeof m.text !== 'string' ||
+    typeof m.ts !== 'number'
+  ) {
+    return null;
+  }
+  return { id: m.id, kind: 'chat', from: m.from, text: m.text, ts: m.ts };
+}
+
+/** Map a store `ChatMessage` to its wire `chat` form. */
+export function chatStoreToWire(msg: ChatMessage): ChatWireMessage {
+  return { type: 'chat', id: msg.id, from: msg.from, text: msg.text, ts: msg.ts };
 }
