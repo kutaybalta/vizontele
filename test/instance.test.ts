@@ -81,7 +81,7 @@ describe('M1 — instance skeleton', () => {
       code: 'invalid-state',
       recoverable: false,
     });
-    expect(captureThrow(() => party.setMuted(true))).toMatchObject({
+    expect(captureThrow(() => party.pause())).toMatchObject({
       code: 'invalid-state',
       recoverable: false,
     });
@@ -93,7 +93,11 @@ describe('M1 — instance skeleton', () => {
 
   it('async stubs reject invalid-state', async () => {
     const party = createWatchParty();
-    await expect(party.enableVoice()).rejects.toMatchObject({
+    await expect(party.loadVideo({} as File)).rejects.toMatchObject({
+      code: 'invalid-state',
+      recoverable: false,
+    });
+    await expect(party.loadSubtitles({} as File)).rejects.toMatchObject({
       code: 'invalid-state',
       recoverable: false,
     });

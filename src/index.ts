@@ -10,7 +10,7 @@ import { Emitter } from './state.js';
 import type { EventKey, Handler } from './state.js';
 import { DEFAULT_ICE_SERVERS } from './ice.js';
 import { createPeer } from './peer.js';
-import type { DataConnectionInstance, PeerInstance } from './peer.js';
+import type { DataConnectionInstance, MediaConnectionInstance, PeerInstance } from './peer.js';
 import { HANDSHAKE_TIMEOUT_MS, HELLO_ERROR_CLOSE_MS } from './auth.js';
 import { truncateChatText } from './chat.js';
 import {
@@ -20,12 +20,14 @@ import {
   isGuestHello,
   isHelloError,
   isHostHello,
+  makeCtrlMicMuted,
   makeGuestHello,
   makeHelloError,
   makeHostHello,
 } from './protocol.js';
 import { generateSecret, makeInvite, normalizeSecret, parseJoinInvite } from './signaling.js';
 import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
+import { getUserMic } from './voice.js';
 import type {
   ChatMessage,
   ErrorCode,
@@ -228,6 +230,9 @@ class WatchPartyImpl implements WatchParty {
   private _peer: PeerInstance | null = null;
   private _conn: DataConnectionInstance | null = null;
   private _guestAdmitted = false; // host: the single guest slot (admitted only post-hello)
+  private _voiceCall: MediaConnectionInstance | null = null;
+  private _micStream: MediaStream | null = null;
+  private _voiceHandlerAttached = false; // guest: incoming-call handler registered once
 
   // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
   private _role: 'host' | 'guest' | null = null;
@@ -584,6 +589,51 @@ class WatchPartyImpl implements WatchParty {
     this.emitter.emit('system', message);
   }
 
+  /** Acquire and cache the local mic stream (reused across calls). */
+  private async ensureMic(): Promise<MediaStream> {
+    if (this._micStream) return this._micStream;
+    this._micStream = await getUserMic();
+    return this._micStream;
+  }
+
+  /** `ensureMic` with the getUserMedia failure mapped to `media-error`. */
+  private async acquireMic(): Promise<MediaStream> {
+    try {
+      return await this.ensureMic();
+    } catch {
+      throw errorInfo('media-error', 'Microphone access denied');
+    }
+  }
+
+  /** Attach remote-stream + close handling to a voice call. */
+  private attachVoiceCall(call: MediaConnectionInstance): void {
+    call.on('stream', (remote) => {
+      this.emitter.emit('stream', { kind: 'voice', stream: remote });
+      this.setState('live');
+    });
+    call.on('close', () => {
+      if (this._voiceCall === call) this._voiceCall = null; // active guard resets
+    });
+  }
+
+  /** Guest side: answer an incoming voice call with the local mic. */
+  private handleIncomingCall(call: MediaConnectionInstance): void {
+    if (call.metadata?.type !== 'voice') return; // (video calls arrive in Phase 4)
+    if (this._voiceCall) {
+      call.close(); // at most one active voice call
+      return;
+    }
+    this._voiceCall = call;
+    this.attachVoiceCall(call);
+    this.ensureMic()
+      .then((mic) => call.answer(mic))
+      .catch(() => {
+        call.close();
+        this._voiceCall = null;
+        this.emitter.emit('error', errorInfo('media-error', 'Microphone access denied'));
+      });
+  }
+
   /** Settle an initial lifecycle failure: recoverable → idle; non-recoverable → failed. */
   private failInitial(info: ErrorInfo): void {
     if (info.recoverable) {
@@ -609,6 +659,10 @@ class WatchPartyImpl implements WatchParty {
     this._peer = null;
     this._conn?.close();
     this._conn = null;
+    this._voiceCall?.close();
+    this._voiceCall = null;
+    this._micStream?.getTracks().forEach((track) => track.stop());
+    this._micStream = null;
     if (this._role === 'host') {
       clearHostRecord(); // destroy() is the only thing that clears the record
       hostingActive = false;
@@ -651,11 +705,42 @@ class WatchPartyImpl implements WatchParty {
   // Implemented in Phase 3.
 
   async enableVoice(): Promise<void> {
-    throw invalidState('enableVoice() is not implemented yet');
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._state !== 'connected' && this._state !== 'live') {
+      throw errorInfo('not-connected', 'Not connected yet');
+    }
+    // At most one active voice call: idempotent while one is active.
+    if (this._voiceCall) return;
+
+    if (this._role === 'host') {
+      // The host is the only initiator; resolve once the call is placed.
+      const mic = await this.acquireMic();
+      const guestId = this._conn?.peer;
+      if (!guestId) throw errorInfo('not-connected', 'No guest connected');
+      const call = this._peer!.call(guestId, mic, { metadata: { type: 'voice' } });
+      this._voiceCall = call;
+      this.attachVoiceCall(call);
+      return;
+    }
+
+    // Guest: register the incoming-call handler before acquiring the mic, so a
+    // call that arrives early is answered (getUserMedia first) rather than dropped.
+    if (!this._voiceHandlerAttached) {
+      this._peer?.on('call', (call) => this.handleIncomingCall(call));
+      this._voiceHandlerAttached = true;
+    }
+    await this.acquireMic();
   }
 
-  setMuted(_muted: boolean): void {
-    throw invalidState('setMuted() is not implemented yet');
+  setMuted(muted: boolean): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    const track = this._micStream?.getAudioTracks()[0];
+    if (track) track.enabled = !muted;
+    this._conn?.send(makeCtrlMicMuted(muted));
   }
 
   // ── chat ─────────────────────────────────────────────────────────────────

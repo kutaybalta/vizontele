@@ -3,13 +3,15 @@
  * mockable peer surface, so nothing outside `peer.ts` may import 'peerjs'.
  */
 
-import type { DataConnection, Peer } from 'peerjs';
+import type { DataConnection, MediaConnection, Peer } from 'peerjs';
 import type { WatchPartyOptions } from './types.js';
 
 /** The peer surface the rest of the library sees, kept behind `createPeer`. */
 export type PeerInstance = Peer;
 /** A data connection (chat + control + handshake). */
 export type DataConnectionInstance = DataConnection;
+/** A media connection (voice/video calls). */
+export type MediaConnectionInstance = MediaConnection;
 
 export interface PeerOptions {
   iceServers?: RTCIceServer[];

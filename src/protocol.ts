@@ -111,3 +111,8 @@ export function chatWireToStore(msg: unknown): ChatMessage | null {
 export function chatStoreToWire(msg: ChatMessage): ChatWireMessage {
   return { type: 'chat', id: msg.id, from: msg.from, text: msg.text, ts: msg.ts };
 }
+
+/** Build a `ctrl` mic-muted wire message. */
+export function makeCtrlMicMuted(value: boolean): CtrlMessage {
+  return { type: 'ctrl', op: 'mic-muted', value, ts: Date.now() };
+}
