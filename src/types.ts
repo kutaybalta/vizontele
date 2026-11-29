@@ -1,0 +1,140 @@
+/**
+ * P2P Watch Party — public types (v1).
+ *
+ * Single source of truth for the library surface. Matches
+ * `watch-party-api.md` / `watch-party-api.d.ts`; do not hand-edit a
+ * `src/index.d.ts` — declarations are generated from this file.
+ */
+
+export type Quality = 'low' | 'medium' | 'high';
+// low = 2 Mbps, medium = 5 Mbps, high = 8 Mbps
+
+export type State =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'live'
+  | 'reconnecting'
+  | 'ended'
+  | 'failed';
+
+export type ErrorCode =
+  | 'invalid-invite'
+  | 'peer-unavailable'
+  | 'signaling-error'
+  | 'browser-incompatible'
+  | 'secure-context-required'
+  | 'room-full'
+  | 'auth-failed'
+  | 'version-mismatch'
+  | 'media-error'
+  | 'not-connected'
+  | 'unsupported'
+  | 'invalid-state';
+
+export interface ErrorInfo {
+  code: ErrorCode;
+  /** User-safe: never contains the secret, invite fragment, or host record. */
+  message: string;
+  /** true → this operation may be retried; after ended/failed, retry needs a new instance. */
+  recoverable: boolean;
+}
+
+export interface StreamInfo {
+  kind: 'video' | 'voice';
+  stream: MediaStream;
+}
+
+export interface Invite {
+  /** PeerJS ID: starts/ends alphanumeric; `-`/`_` allowed inside. */
+  readonly id: string;
+  /** 128-bit secret, encoded as 32 lowercase hex characters. */
+  readonly secret: string;
+  /** Returns "#<id>:<secret>". */
+  toFragment(): string;
+  /** Preserves path/query and replaces any existing fragment. */
+  toUrl(base: string): string;
+}
+
+export type JoinInvite = string | { id: string; secret: string } | Invite;
+
+export interface ChatMessage {
+  id: string;
+  kind: 'chat';
+  from: 'host' | 'guest';
+  text: string;
+  ts: number;
+}
+
+export interface SystemMessage {
+  id: string;
+  kind: 'system';
+  event: 'joined' | 'left' | 'room-full';
+  ts: number;
+}
+
+export type Message = ChatMessage | SystemMessage;
+
+export interface WatchPartyOptions {
+  /**
+   * ICE servers. Replaces the built-in Google STUN default. Fixed at
+   * construction; mint TURN before calling createWatchParty. Empty array = no
+   * ICE servers; malformed input throws TypeError.
+   */
+  iceServers?: RTCIceServer[];
+  /**
+   * Maximum simultaneous guests. v1 supports exactly 1; omit or pass 1.
+   * Any other value throws a RangeError from createWatchParty.
+   */
+  maxGuests?: number;
+  /** Initial quality. Default 'high'; any other value throws RangeError. */
+  defaultQuality?: Quality;
+  /** PeerJS signaling server. Defaults to 0.peerjs.com. */
+  peerServer?: {
+    host?: string;
+    port?: number;
+    path?: string;
+    key?: string;
+  };
+  /** Console logging. Default false. Never logs secrets or the host record. */
+  debug?: boolean;
+}
+
+export interface WatchParty {
+  // lifecycle
+  host(): Promise<Invite>;
+  join(invite: JoinInvite): Promise<void>;
+  destroy(): void;
+
+  // read-only state
+  readonly state: State;
+  readonly invite: Invite | null;
+  readonly messages: readonly Message[];
+
+  // media (host-only)
+  loadVideo(file: File): Promise<void>;
+  loadSubtitles(file: File): Promise<void>;
+  clearSubtitles(): void;
+  play(): void;
+  pause(): void;
+  seek(ms: number): void;
+  readonly duration: number;
+  readonly currentTime: number;
+
+  // voice
+  enableVoice(): Promise<void>;
+  setMuted(muted: boolean): void;
+
+  // chat
+  sendChat(text: string): void;
+
+  // quality
+  setQuality(quality: Quality): void;
+
+  // events — on() returns an unsubscribe function
+  on(event: 'state', handler: (state: State) => void): () => void;
+  on(event: 'stream', handler: (info: StreamInfo) => void): () => void;
+  on(event: 'chat', handler: (message: ChatMessage) => void): () => void;
+  on(event: 'system', handler: (message: SystemMessage) => void): () => void;
+  on(event: 'error', handler: (error: ErrorInfo) => void): () => void;
+}
