@@ -404,6 +404,13 @@ class WatchPartyImpl implements WatchParty {
         this._role = 'guest';
         this._guestInvite = parsed;
         this.setState('connected');
+        // Post-session: a dropped data connection starts `reconnecting` (M5).
+        // The ≤5 re-dial retry loop lands in Phase 7.
+        this._conn?.on('close', () => {
+          if (this._role === 'guest' && (this._state === 'connected' || this._state === 'live')) {
+            this.setState('reconnecting');
+          }
+        });
         return;
       } catch (error) {
         const info = error as ErrorInfo;

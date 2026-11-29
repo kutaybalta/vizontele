@@ -145,6 +145,12 @@ describe('M4 — idempotency + terminal + destroy()', () => {
     await expect(party.host()).rejects.toMatchObject({ code: 'invalid-state' });
   });
 
+  it('guest data-connection close moves to reconnecting', async () => {
+    const { party, conn } = await connectedGuest();
+    conn.emit('close');
+    expect(party.state).toBe('reconnecting');
+  });
+
   it('destroy() during a pending join rejects it with invalid-state', async () => {
     const conn = makeConn('host-id');
     const guestPeer = makePeer('guest-id');
