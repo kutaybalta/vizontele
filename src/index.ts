@@ -10,8 +10,18 @@ import { Emitter } from './state.js';
 import type { EventKey, Handler } from './state.js';
 import { DEFAULT_ICE_SERVERS } from './ice.js';
 import { createPeer } from './peer.js';
-import type { PeerInstance } from './peer.js';
-import { generateSecret, makeInvite } from './signaling.js';
+import type { DataConnectionInstance, PeerInstance } from './peer.js';
+import { HANDSHAKE_TIMEOUT_MS, HELLO_ERROR_CLOSE_MS } from './auth.js';
+import {
+  PROTOCOL_VERSION,
+  isGuestHello,
+  isHelloError,
+  isHostHello,
+  makeGuestHello,
+  makeHelloError,
+  makeHostHello,
+} from './protocol.js';
+import { generateSecret, makeInvite, normalizeSecret, parseJoinInvite } from './signaling.js';
 import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
 import type {
   ErrorCode,
@@ -39,7 +49,7 @@ export type {
   WatchParty,
   WatchPartyOptions,
 } from './types.js';
-export { PROTOCOL_VERSION } from './protocol.js';
+export { PROTOCOL_VERSION };
 
 // ── Options validation (programmer errors, thrown synchronously) ────────────
 
@@ -164,6 +174,39 @@ function waitForPeerOpen(peer: PeerInstance): Promise<string> {
   });
 }
 
+// ── Guest join helpers (M3) ─────────────────────────────────────────────────
+
+/** Initial join attempts and backoff (spec §6). */
+const JOIN_ATTEMPTS = 5;
+const JOIN_BACKOFF_MS = [1000, 2000, 4000, 5000];
+
+/** Map a raw PeerJS error type to an `ErrorInfo` on the guest side (spec §6). */
+function mapGuestPeerError(type: string): ErrorInfo {
+  if (type === 'peer-unavailable') return errorInfo('peer-unavailable', 'Waiting for host…');
+  if (type === 'invalid-id') return errorInfo('invalid-invite', 'Invalid invite');
+  if (type === 'browser-incompatible') {
+    return errorInfo('browser-incompatible', 'This browser does not support WebRTC');
+  }
+  if (type === 'ssl-unavailable') return errorInfo('secure-context-required', 'HTTPS (or localhost) is required');
+  return errorInfo('signaling-error', 'Signaling is unavailable');
+}
+
+/** Map a `hello-error` reason to its `ErrorInfo` (all non-recoverable). */
+function helloErrorToInfo(reason: 'auth-failed' | 'version-mismatch' | 'room-full'): ErrorInfo {
+  if (reason === 'auth-failed') return errorInfo('auth-failed', 'Secret does not match');
+  if (reason === 'version-mismatch') return errorInfo('version-mismatch', 'Protocol version mismatch');
+  return errorInfo('room-full', 'Room is full');
+}
+
+/** Send `hello-error`, then close after a fallback (never in the same tick as send). */
+function sendHelloError(
+  conn: DataConnectionInstance,
+  reason: 'auth-failed' | 'version-mismatch' | 'room-full',
+): void {
+  conn.send(makeHelloError(reason));
+  setTimeout(() => conn.close(), HELLO_ERROR_CLOSE_MS);
+}
+
 // ── Instance ─────────────────────────────────────────────────────────────────
 
 /**
@@ -178,6 +221,8 @@ class WatchPartyImpl implements WatchParty {
   private _invite: Invite | null = null;
   private _messages: Message[] = [];
   private _peer: PeerInstance | null = null;
+  private _conn: DataConnectionInstance | null = null;
+  private _guestAdmitted = false; // host: the single guest slot (admitted only post-hello)
 
   // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
   private _role: 'host' | 'guest' | null = null;
@@ -260,6 +305,7 @@ class WatchPartyImpl implements WatchParty {
       try {
         peer = await createPeer(resumeId, peerOptions);
         const id = await waitForPeerOpen(peer);
+        peer.on('connection', (conn) => this.handleIncomingConnection(conn));
         // Success: latch the role, persist, resolve.
         const invite = makeInvite(id, secret);
         writeHostRecord({ v: 1, id, secret });
@@ -286,15 +332,168 @@ class WatchPartyImpl implements WatchParty {
       }
     }
 
-    // Recoverable failure → back to `idle` (role never latched); non-recoverable → terminal.
-    if (lastError && !lastError.recoverable) {
-      this.setState('failed');
-    }
+    this.failInitial(lastError ?? invalidState('host failed'));
     throw lastError ?? invalidState('host failed');
   }
 
-  async join(_invite: JoinInvite): Promise<void> {
-    throw invalidState('join() is not implemented yet (Phase 1 M3)');
+  async join(inviteInput: JoinInvite): Promise<void> {
+    // Parse first: a malformed invite fails before any network work.
+    const parsed = parseJoinInvite(inviteInput);
+    if (!parsed) {
+      const info = errorInfo('invalid-invite', 'Invalid or malformed invite');
+      this.failInitial(info);
+      throw info;
+    }
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role === 'host') {
+      throw invalidState('this instance is already a host');
+    }
+    // (M4 adds same-invite idempotency while connected/reconnecting.)
+
+    try {
+      await this.ensureGuestPeer();
+    } catch (error) {
+      this.failInitial(error as ErrorInfo);
+      throw error;
+    }
+
+    let lastError: ErrorInfo | null = null;
+    for (let attempt = 0; attempt < JOIN_ATTEMPTS; attempt++) {
+      try {
+        await this.guestAttempt(parsed);
+        this._role = 'guest';
+        this.setState('connected');
+        return;
+      } catch (error) {
+        const info = error as ErrorInfo;
+        if (info.code === 'peer-unavailable' && attempt < JOIN_BACKOFF_MS.length) {
+          await delay(JOIN_BACKOFF_MS[attempt]);
+          continue;
+        }
+        lastError = info;
+        break;
+      }
+    }
+
+    this.failInitial(lastError ?? invalidState('join failed'));
+    throw lastError ?? invalidState('join failed');
+  }
+
+  /** Create and open the guest's peer once; reused across attempts and retries. */
+  private async ensureGuestPeer(): Promise<void> {
+    if (this._peer) return;
+    const peer = await createPeer(undefined, {
+      iceServers: this._options.iceServers ?? DEFAULT_ICE_SERVERS,
+      peerServer: this._options.peerServer,
+      debug: this._options.debug,
+    });
+    this._peer = peer;
+    try {
+      await waitForPeerOpen(peer);
+    } catch (error) {
+      peer.destroy();
+      this._peer = null;
+      throw mapGuestPeerError(errorType(error));
+    }
+  }
+
+  /** One dial + handshake: send guest `hello`, wait for the host reply. */
+  private guestAttempt(parsed: { id: string; secret: string }): Promise<void> {
+    const conn = this._peer!.connect(parsed.id, { serialization: 'json' });
+    this._conn = conn;
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (timeout) clearTimeout(timeout);
+        fn();
+      };
+      timeout = setTimeout(() => {
+        finish(() => {
+          conn.close();
+          reject(errorInfo('peer-unavailable', 'Waiting for host…'));
+        });
+      }, HANDSHAKE_TIMEOUT_MS);
+
+      conn.on('open', () => conn.send(makeGuestHello(parsed.secret)));
+
+      conn.on('data', (raw) => {
+        if (isHostHello(raw)) {
+          if (raw.version !== PROTOCOL_VERSION) {
+            sendHelloError(conn, 'version-mismatch');
+            finish(() => reject(errorInfo('version-mismatch', 'Protocol version mismatch')));
+          } else {
+            finish(resolve);
+          }
+        } else if (isHelloError(raw)) {
+          conn.close();
+          finish(() => reject(helloErrorToInfo(raw.reason)));
+        }
+      });
+
+      conn.on('error', (error) => {
+        finish(() => reject(mapGuestPeerError(errorType(error))));
+      });
+
+      conn.on('close', () => {
+        // Host closed before a valid hello → recoverable "not there".
+        finish(() => reject(errorInfo('peer-unavailable', 'Waiting for host…')));
+      });
+    });
+  }
+
+  /** Host side: validate + admit/reject one incoming guest connection. */
+  private handleIncomingConnection(conn: DataConnectionInstance): void {
+    const timeout = setTimeout(() => {
+      conn.close(); // a silent connection never owns the slot
+    }, HANDSHAKE_TIMEOUT_MS);
+
+    conn.on('data', (raw) => {
+      if (!isGuestHello(raw)) return; // ignore non-hello data
+      clearTimeout(timeout);
+
+      if (raw.version !== PROTOCOL_VERSION) {
+        sendHelloError(conn, 'version-mismatch');
+        return;
+      }
+      if (normalizeSecret(raw.secret) !== this._invite?.secret) {
+        sendHelloError(conn, 'auth-failed');
+        return;
+      }
+      if (this._guestAdmitted) {
+        sendHelloError(conn, 'room-full');
+        return;
+      }
+
+      // Admit the guest: reserve the slot, reply (no secret echo), go connected.
+      this._guestAdmitted = true;
+      this._conn = conn;
+      conn.send(makeHostHello());
+      this.setState('connected');
+    });
+
+    conn.on('close', () => {
+      clearTimeout(timeout);
+      if (this._conn === conn) {
+        this._conn = null;
+        this._guestAdmitted = false;
+        this.setState('connecting'); // host returns to waiting for a guest
+      }
+    });
+  }
+
+  /** Settle an initial lifecycle failure: recoverable → idle; non-recoverable → failed. */
+  private failInitial(info: ErrorInfo): void {
+    if (info.recoverable) return;
+    this.setState('failed');
+    this._peer?.destroy();
+    this._peer = null;
+    this._conn = null;
   }
 
   /**

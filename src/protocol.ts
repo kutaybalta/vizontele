@@ -46,3 +46,43 @@ export type WireMessage =
   | HelloErrorMessage
   | ChatWireMessage
   | CtrlMessage;
+
+// ── Handshake constructors + guards ─────────────────────────────────────────
+// Kept here so the entry never imports the wire types directly.
+
+export function makeGuestHello(secret: string): GuestHelloMessage {
+  return { type: 'hello', role: 'guest', secret, version: PROTOCOL_VERSION };
+}
+
+export function makeHostHello(): HostHelloMessage {
+  return { type: 'hello', role: 'host', version: PROTOCOL_VERSION };
+}
+
+export function makeHelloError(reason: HelloErrorMessage['reason']): HelloErrorMessage {
+  return { type: 'hello-error', reason };
+}
+
+export function isGuestHello(msg: unknown): msg is GuestHelloMessage {
+  const m = msg as Record<string, unknown> | null;
+  return (
+    !!m &&
+    m.type === 'hello' &&
+    m.role === 'guest' &&
+    typeof m.secret === 'string' &&
+    typeof m.version === 'number'
+  );
+}
+
+export function isHostHello(msg: unknown): msg is HostHelloMessage {
+  const m = msg as Record<string, unknown> | null;
+  return !!m && m.type === 'hello' && m.role === 'host' && typeof m.version === 'number';
+}
+
+export function isHelloError(msg: unknown): msg is HelloErrorMessage {
+  const m = msg as Record<string, unknown> | null;
+  return (
+    !!m &&
+    m.type === 'hello-error' &&
+    (m.reason === 'auth-failed' || m.reason === 'version-mismatch' || m.reason === 'room-full')
+  );
+}
