@@ -93,8 +93,11 @@ describe('M1 — instance skeleton', () => {
 
   it('async stubs reject invalid-state', async () => {
     const party = createWatchParty();
-    await expect(party.host()).rejects.toMatchObject({ code: 'invalid-state', recoverable: false });
     await expect(party.join('#id:abcdef')).rejects.toMatchObject({
+      code: 'invalid-state',
+      recoverable: false,
+    });
+    await expect(party.enableVoice()).rejects.toMatchObject({
       code: 'invalid-state',
       recoverable: false,
     });

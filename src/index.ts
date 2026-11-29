@@ -1,14 +1,18 @@
 /**
  * P2P Watch Party — public entry.
  *
- * Phase 1, M1: options validation, the instance skeleton (state + emitter +
- * getters), the `ErrorCode → recoverable` map, and stub methods that throw/reject
- * `invalid-state` until M2–M5 implement them. A minimal, idempotent `destroy()`
- * is included so the state machine has one real, testable transition.
+ * Phase 1: M1 (options validation + instance skeleton) and M2 (host()) are
+ * implemented; join() and the media/voice/chat methods remain stubs until their
+ * milestones.
  */
 
 import { Emitter } from './state.js';
 import type { EventKey, Handler } from './state.js';
+import { DEFAULT_ICE_SERVERS } from './ice.js';
+import { createPeer } from './peer.js';
+import type { PeerInstance } from './peer.js';
+import { generateSecret, makeInvite } from './signaling.js';
+import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
 import type {
   ErrorCode,
   ErrorInfo,
@@ -112,6 +116,54 @@ function invalidState(message = 'invalid state for this operation'): ErrorInfo {
   return errorInfo('invalid-state', message);
 }
 
+// ── Host lifecycle helpers (M2) ─────────────────────────────────────────────
+
+/** One hosting instance per tab (API §8.1); shared by every instance in this module. */
+let hostingActive = false;
+
+/** Host-resume retry delays after `unavailable-id` (spec §6). */
+const RESUME_RETRY_DELAYS_MS = [1000, 2000, 3000];
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Extract the PeerJS `type` from a thrown error object. */
+function errorType(error: unknown): string {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    'type' in error &&
+    typeof (error as { type: unknown }).type === 'string'
+  ) {
+    return (error as { type: string }).type;
+  }
+  return 'network';
+}
+
+/**
+ * Map a raw PeerJS error type to an `ErrorInfo` on the host side (spec §6).
+ * Every host-side failure except browser/SSL maps to `signaling-error`; the
+ * guest-side `peer-unavailable`/`invalid-id` mappings arrive in M3.
+ */
+function mapHostPeerError(type: string): ErrorInfo {
+  if (type === 'browser-incompatible') {
+    return errorInfo('browser-incompatible', 'This browser does not support WebRTC');
+  }
+  if (type === 'ssl-unavailable') {
+    return errorInfo('secure-context-required', 'HTTPS (or localhost) is required');
+  }
+  return errorInfo('signaling-error', 'Signaling is unavailable');
+}
+
+/** Resolve with the peer's id on `open`; reject with the raw error on `error`. */
+function waitForPeerOpen(peer: PeerInstance): Promise<string> {
+  return new Promise((resolve, reject) => {
+    peer.on('open', () => resolve(peer.id));
+    peer.on('error', (error) => reject(error));
+  });
+}
+
 // ── Instance ─────────────────────────────────────────────────────────────────
 
 /**
@@ -121,17 +173,21 @@ function invalidState(message = 'invalid state for this operation'): ErrorInfo {
 class WatchPartyImpl implements WatchParty {
   private readonly emitter = new Emitter();
 
+  private readonly _options: WatchPartyOptions;
   private _state: State = 'idle';
   private _invite: Invite | null = null;
   private _messages: Message[] = [];
+  private _peer: PeerInstance | null = null;
 
-  // Reserved for later milestones (left out now so they aren't dead code):
-  // - `_role` latches to 'host' | 'guest' after host()/join() succeed (M2/M3).
-  // - `_inFlight` holds the pending host()/join() promise so destroy() can
-  //   reject it (M4).
-  //
-  // Terminal flag: flipped by destroy() now, and by entering failed/ended in M4.
+  // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
+  private _role: 'host' | 'guest' | null = null;
+  // Reserved for M4: the in-flight host()/join() promise that destroy() rejects.
+  // Terminal flag: flipped by destroy(), and by entering failed/ended.
   private _destroyed = false;
+
+  constructor(options: WatchPartyOptions) {
+    this._options = options;
+  }
 
   // ── read-only state ──────────────────────────────────────────────────────
 
@@ -167,10 +223,74 @@ class WatchPartyImpl implements WatchParty {
   }
 
   // ── lifecycle ────────────────────────────────────────────────────────────
-  // host() lands in M2, join() in M3. Until then they reject `invalid-state`.
 
   async host(): Promise<Invite> {
-    throw invalidState('host() is not implemented yet (Phase 1 M2)');
+    // Idempotent: an already-hosting instance returns its invite unchanged.
+    if (this._role === 'host' && this._invite) {
+      return this._invite;
+    }
+    // Terminal or opposite role: no new lifecycle attempt.
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role === 'guest') {
+      throw invalidState('this instance is already a guest');
+    }
+    // One hosting instance per tab.
+    if (hostingActive) {
+      throw invalidState('another instance in this tab is already hosting');
+    }
+
+    const record = readHostRecord();
+    const secret = record ? record.secret : generateSecret();
+    const resumeId = record ? record.id : undefined;
+
+    const peerOptions = {
+      iceServers: this._options.iceServers ?? DEFAULT_ICE_SERVERS,
+      peerServer: this._options.peerServer,
+      debug: this._options.debug,
+    };
+
+    // Fresh host: one attempt. Resume: 1 + three `unavailable-id` retries.
+    const attempts = resumeId === undefined ? 1 : RESUME_RETRY_DELAYS_MS.length + 1;
+    let lastError: ErrorInfo | null = null;
+
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      let peer: PeerInstance | undefined;
+      try {
+        peer = await createPeer(resumeId, peerOptions);
+        const id = await waitForPeerOpen(peer);
+        // Success: latch the role, persist, resolve.
+        const invite = makeInvite(id, secret);
+        writeHostRecord({ v: 1, id, secret });
+        this._peer = peer;
+        this._invite = invite;
+        this._role = 'host';
+        hostingActive = true;
+        this.setState('connecting');
+        return invite;
+      } catch (error) {
+        peer?.destroy(); // a failed host() never leaks its partial peer
+        const type = errorType(error);
+        // Host resume on `unavailable-id` retries briefly, never regenerating the id.
+        if (
+          resumeId !== undefined &&
+          type === 'unavailable-id' &&
+          attempt < RESUME_RETRY_DELAYS_MS.length
+        ) {
+          await delay(RESUME_RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        lastError = mapHostPeerError(type);
+        break;
+      }
+    }
+
+    // Recoverable failure → back to `idle` (role never latched); non-recoverable → terminal.
+    if (lastError && !lastError.recoverable) {
+      this.setState('failed');
+    }
+    throw lastError ?? invalidState('host failed');
   }
 
   async join(_invite: JoinInvite): Promise<void> {
@@ -178,13 +298,21 @@ class WatchPartyImpl implements WatchParty {
   }
 
   /**
-   * Minimal teardown for the M1 skeleton: mark the instance terminal and emit
-   * `ended`. M4 extends this to close the peer/connections, clear
-   * `watchparty:host`, and reject the in-flight promise. Idempotent (API §7.2).
+   * Tear down and move to terminal `ended` (from any state, spec §6). Idempotent.
+   * M4 extends this to close data/media connections and reject the in-flight promise.
    */
   destroy(): void {
     if (this._destroyed) return;
-    this.setState('ended'); // emit before flipping the terminal flag
+    this._peer?.destroy();
+    this._peer = null;
+    if (this._role === 'host') {
+      clearHostRecord(); // destroy() is the only thing that clears the record
+      hostingActive = false;
+    }
+    if (this._state !== 'ended') {
+      this._state = 'ended';
+      this.emitter.emit('state', 'ended');
+    }
     this._destroyed = true;
   }
 
@@ -258,5 +386,5 @@ class WatchPartyImpl implements WatchParty {
  */
 export function createWatchParty(options?: WatchPartyOptions): WatchParty {
   validateOptions(options);
-  return new WatchPartyImpl();
+  return new WatchPartyImpl(options ?? {});
 }

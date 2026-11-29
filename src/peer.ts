@@ -6,6 +6,9 @@
 import type { Peer } from 'peerjs';
 import type { WatchPartyOptions } from './types.js';
 
+/** The peer surface the rest of the library sees, kept behind `createPeer`. */
+export type PeerInstance = Peer;
+
 export interface PeerOptions {
   iceServers?: RTCIceServer[];
   peerServer?: WatchPartyOptions['peerServer'];
