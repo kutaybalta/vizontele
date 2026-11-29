@@ -190,6 +190,9 @@ function waitForPeerOpen(peer: PeerInstance): Promise<string> {
 const JOIN_ATTEMPTS = 5;
 const JOIN_BACKOFF_MS = [1000, 2000, 4000, 5000];
 
+/** Quality → max bitrate in Mbps (spec §8.4). */
+const QUALITY_BITRATE_MBPS: Record<Quality, number> = { low: 2, medium: 5, high: 8 };
+
 /** Map a raw PeerJS error type to an `ErrorInfo` on the guest side (spec §6). */
 function mapGuestPeerError(type: string): ErrorInfo {
   if (type === 'peer-unavailable') return errorInfo('peer-unavailable', 'Waiting for host…');
@@ -238,6 +241,7 @@ class WatchPartyImpl implements WatchParty {
   private _video: VideoHandle | null = null;
   private _videoCall: MediaConnectionInstance | null = null;
   private _playing = false;
+  private _quality: Quality;
 
   // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
   private _role: 'host' | 'guest' | null = null;
@@ -251,6 +255,7 @@ class WatchPartyImpl implements WatchParty {
 
   constructor(options: WatchPartyOptions) {
     this._options = options;
+    this._quality = options.defaultQuality ?? 'high';
   }
 
   // ── read-only state ──────────────────────────────────────────────────────
@@ -672,10 +677,29 @@ class WatchPartyImpl implements WatchParty {
     call.on('stream', (remote) => {
       this.emitter.emit('stream', { kind: 'video', stream: remote });
       this.setState('live');
+      this.applyBitrate();
     });
     call.on('close', () => {
       if (this._videoCall === call) this._videoCall = null;
     });
+  }
+
+  /** Cap the video sender's bitrate (host-only, after negotiation; spec §8.4). */
+  private applyBitrate(): void {
+    const pc = this._videoCall?.peerConnection;
+    if (!pc) return;
+    const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+    if (!sender) return;
+    const maxBitrate = QUALITY_BITRATE_MBPS[this._quality] * 1_000_000;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      params.encodings[0].maxBitrate = maxBitrate;
+      (params as { degradationPreference?: string }).degradationPreference = 'maintain-resolution';
+      sender.setParameters(params);
+    } catch {
+      // feature-detect: Firefox limits setParameters; ignore.
+    }
   }
 
   /** Host side: create the single video call when playing and a guest is connected. */
@@ -882,8 +906,13 @@ class WatchPartyImpl implements WatchParty {
   // ── quality ──────────────────────────────────────────────────────────────
   // Implemented in Phase 6.
 
-  setQuality(_quality: Quality): void {
-    throw invalidState('setQuality() is not implemented yet');
+  setQuality(quality: Quality): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return; // host-only
+    this._quality = quality;
+    this.applyBitrate();
   }
 
   // ── events ───────────────────────────────────────────────────────────────

@@ -21,6 +21,7 @@ interface FakeCall {
   peer: string;
   answer: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
+  peerConnection?: unknown;
   on(event: string, cb: (arg?: unknown) => void): void;
   emit(event: string, arg?: unknown): void;
 }
@@ -56,6 +57,7 @@ function makeCall(type = 'voice'): FakeCall {
     peer: 'remote-id',
     answer: vi.fn(),
     close: vi.fn(),
+    peerConnection: undefined,
     on(event, cb) {
       (handlers[event] ??= []).push(cb);
     },
@@ -257,5 +259,26 @@ describe('Phase 4 — movie streaming', () => {
 
     party.clearSubtitles();
     expect(video.clearSubtitles).toHaveBeenCalled();
+  });
+
+  it('setQuality() caps the video sender bitrate', async () => {
+    const { party, hostPeer } = await connectedHost();
+    loadVideoFileMock.mockResolvedValue(makeVideoHandle());
+    await party.loadVideo({} as File);
+
+    const setParameters = vi.fn();
+    const sender = { track: { kind: 'video' }, getParameters: () => ({ encodings: [{}] }), setParameters };
+    const call = makeCall('video');
+    call.peerConnection = { getSenders: () => [sender] };
+    hostPeer.call.mockReturnValue(call);
+
+    party.play();
+    party.setQuality('low');
+    expect(setParameters).toHaveBeenCalled();
+    expect(setParameters.mock.calls[0][0].encodings[0].maxBitrate).toBe(2_000_000);
+  });
+
+  it('setQuality() is a no-op for a guest', () => {
+    createWatchParty().setQuality('low'); // idle instance: no-op, no throw
   });
 });
