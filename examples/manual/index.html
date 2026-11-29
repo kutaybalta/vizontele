@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Watch Party — manual harness</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; }
+    body { max-width: 48rem; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+    section { border-top: 1px solid #ddd; margin-top: 1.5rem; padding-top: 1rem; }
+    h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: .05em; color: #555; }
+    #state { font-weight: 600; }
+    #serverInfo { color: #888; font-size: .85rem; }
+    #error { color: #c0392b; white-space: pre-wrap; }
+    #waiting { color: #b7791f; }
+    #stage video, #stage audio { display: block; max-width: 100%; background: #000; }
+    #chat { list-style: none; padding: 0; max-height: 16rem; overflow: auto; border: 1px solid #ddd; padding: .5rem; }
+    #chat .system { color: #888; font-style: italic; }
+    #inviteLink { word-break: break-all; }
+    label, button, input, select { margin: .25rem 0; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Watch Party</h1>
+  <p id="state">state: idle</p>
+  <p id="serverInfo"></p>
+  <p id="waiting" hidden>Waiting for host…</p>
+  <p id="error"></p>
+  <button id="retryBtn" type="button" hidden>Retry</button>
+
+  <section id="hostControls" hidden>
+    <h2>Host</h2>
+    <p>Invite: <a id="inviteLink" href="#"></a></p>
+    <button id="copyBtn" type="button">Copy invite</button>
+
+    <p>
+      <label>Video <input type="file" id="videoFile" accept="video/*"></label>
+      <label>Subtitles <input type="file" id="subFile" accept=".srt,.vtt"></label>
+      <button id="clearSubs" type="button">Clear subs</button>
+    </p>
+
+    <p>
+      <button id="playBtn" type="button">Play</button>
+      <button id="pauseBtn" type="button">Pause</button>
+      <input type="range" id="seek" min="0" step="100" value="0" style="width: 14rem">
+      <span id="time">0:00 / 0:00</span>
+    </p>
+
+    <p>
+      <label>Quality
+        <select id="quality">
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high" selected>high</option>
+        </select>
+      </label>
+    </p>
+  </section>
+
+  <section>
+    <h2>Voice</h2>
+    <button id="voiceBtn" type="button">Enable voice</button>
+    <button id="muteBtn" type="button">Mute</button>
+  </section>
+
+  <section>
+    <h2>Chat</h2>
+    <ul id="chat"></ul>
+    <input id="chatInput" maxlength="2000" placeholder="message" autocomplete="off">
+    <button id="chatSend" type="button">Send</button>
+  </section>
+
+  <section>
+    <h2>Media</h2>
+    <div id="stage"></div>
+  </section>
+
+  <script type="module">
+    import { createWatchParty } from '../../dist/index.js';
+
+    const $ = (id) => document.getElementById(id);
+    const stateEl = $('state');
+    const waitingEl = $('waiting');
+    const errorEl = $('error');
+    const retryBtn = $('retryBtn');
+    const hostControls = $('hostControls');
+    const stage = $('stage');
+    const chatList = $('chat');
+    const chatInput = $('chatInput');
+    const chatSend = $('chatSend');
+
+    const isGuest = location.hash.length > 0;
+
+    // ── options: ?server=host:port switches to a self-hosted PeerJS server ───
+    const serverParam = new URLSearchParams(location.search).get('server');
+    const options = { debug: true };
+    if (serverParam) {
+      const [host, port = '9000'] = serverParam.split(':');
+      options.peerServer = { host, port: Number(port) || 9000, path: '/' };
+      $('serverInfo').textContent = `signaling: ws://${host}:${options.peerServer.port}`;
+    } else {
+      $('serverInfo').textContent = 'signaling: 0.peerjs.com (PeerJS cloud)';
+    }
+
+    const party = createWatchParty(options);
+    let muted = false;
+
+    function showError(e) {
+      errorEl.textContent = `${e?.code ?? 'error'}: ${e?.message ?? e}`;
+    }
+
+    // ── events ────────────────────────────────────────────────────────────────
+
+    party.on('state', (s) => {
+      stateEl.textContent = `state: ${s}`;
+      chatSend.disabled = s !== 'connected' && s !== 'live';
+      waitingEl.hidden = !(isGuest && s === 'connecting');
+      if (s === 'connecting') { retryBtn.hidden = true; errorEl.textContent = ''; }
+    });
+
+    party.on('stream', ({ kind, stream }) => {
+      let el = stage.querySelector(`[data-kind="${kind}"]`);
+      if (!el) {
+        el = document.createElement(kind === 'video' ? 'video' : 'audio');
+        el.dataset.kind = kind;
+        el.autoplay = true;
+        el.muted = true; // autoplay policy: unmute on a user gesture
+        stage.append(el);
+      }
+      el.srcObject = stream;
+      el.play().catch(() => {});
+      el.onclick = () => { el.muted = false; }; // one click to unmute
+    });
+
+    party.on('chat', (m) => renderChat(`${m.from}: ${m.text}`));
+    party.on('system', (m) => renderSystem(m.event));
+    party.on('error', showError); // operational errors (no retry)
+
+    function renderChat(text) {
+      const li = document.createElement('li');
+      li.textContent = text; // XSS-safe
+      chatList.append(li);
+      chatList.scrollTop = chatList.scrollHeight;
+    }
+
+    function renderSystem(event) {
+      const li = document.createElement('li');
+      li.className = 'system';
+      li.textContent = `— ${event} —`;
+      chatList.append(li);
+    }
+
+    // ── lifecycle: host() / join(), with a retry on recoverable failures ──────
+
+    function start() {
+      if (isGuest) {
+        party.join(location.hash).catch(handleLifecycleError);
+      } else {
+        party.host()
+          .then((invite) => {
+            const url = invite.toUrl(location.href);
+            $('inviteLink').href = url;
+            $('inviteLink').textContent = url;
+            hostControls.hidden = false;
+          })
+          .catch(handleLifecycleError);
+      }
+    }
+
+    function handleLifecycleError(e) {
+      showError(e);
+      // Recoverable failures leave the instance in `idle`, so it can be retried.
+      if (e?.recoverable) retryBtn.hidden = false;
+    }
+
+    retryBtn.onclick = () => {
+      retryBtn.hidden = true;
+      errorEl.textContent = '';
+      start();
+    };
+
+    // ── chat ───────────────────────────────────────────────────────────────────
+
+    chatSend.onclick = () => {
+      party.sendChat(chatInput.value);
+      chatInput.value = '';
+    };
+    chatInput.onkeydown = (e) => { if (e.key === 'Enter') chatSend.click(); };
+
+    // ── voice ──────────────────────────────────────────────────────────────────
+
+    $('voiceBtn').onclick = () => party.enableVoice().catch(showError);
+    $('muteBtn').onclick = () => {
+      muted = !muted;
+      party.setMuted(muted);
+      $('muteBtn').textContent = muted ? 'Unmute' : 'Mute';
+    };
+
+    // ── host controls ──────────────────────────────────────────────────────────
+
+    $('copyBtn').onclick = () => navigator.clipboard.writeText($('inviteLink').textContent);
+
+    $('videoFile').onchange = () => {
+      const file = $('videoFile').files[0];
+      if (file) {
+        party.loadVideo(file).then(() => { $('seek').max = party.duration || 0; }).catch(showError);
+      }
+    };
+    $('subFile').onchange = () => {
+      const file = $('subFile').files[0];
+      if (file) party.loadSubtitles(file).catch(showError);
+    };
+    $('clearSubs').onclick = () => party.clearSubtitles();
+
+    $('playBtn').onclick = () => party.play();
+    $('pauseBtn').onclick = () => party.pause();
+    $('seek').oninput = () => party.seek(+$('seek').value);
+    $('quality').onchange = () => party.setQuality($('quality').value);
+
+    // Host-only time readout (poll the library's currentTime).
+    setInterval(() => {
+      if (isGuest) return;
+      const t = party.currentTime / 1000 || 0;
+      const d = party.duration / 1000 || 0;
+      $('seek').value = party.currentTime || 0;
+      $('time').textContent = `${fmt(t)} / ${fmt(d)}`;
+    }, 500);
+
+    function fmt(s) {
+      const m = Math.floor(s / 60);
+      const sec = Math.floor(s % 60).toString().padStart(2, '0');
+      return `${m}:${sec}`;
+    }
+
+    start();
+  </script>
+</body>
+</html>
