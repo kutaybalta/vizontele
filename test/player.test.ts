@@ -85,7 +85,18 @@ function makePeer(id: string): FakePeer {
 function makeVideoHandle(durationMs = 10000) {
   const stream = { getTracks: () => [] };
   const element = { play: vi.fn(), pause: vi.fn(), currentTime: 0, duration: durationMs / 1000 };
-  return { element, durationMs, _stream: stream, captureStream: () => stream };
+  return {
+    element,
+    durationMs,
+    _stream: stream,
+    captureStream: () => stream,
+    setSubtitles: vi.fn(),
+    clearSubtitles: vi.fn(),
+  };
+}
+
+function fakeFile(content: string, name: string): File {
+  return { text: async () => content, name } as unknown as File;
 }
 
 let createWatchParty: (options?: WatchPartyOptions) => WatchParty;
@@ -226,5 +237,25 @@ describe('Phase 4 — movie streaming', () => {
     party.play();
     party.pause();
     party.seek(1000);
+  });
+
+  it('loadSubtitles() parses and sets cues on the video', async () => {
+    const { party } = await connectedHost();
+    const video = makeVideoHandle();
+    loadVideoFileMock.mockResolvedValue(video);
+    await party.loadVideo({} as File);
+
+    await party.loadSubtitles(fakeFile('1\n00:00:01,000 --> 00:00:04,000\nHi', 'subs.srt'));
+    expect(video.setSubtitles).toHaveBeenCalledWith([{ startMs: 1000, endMs: 4000, text: 'Hi' }]);
+  });
+
+  it('clearSubtitles() clears cues', async () => {
+    const { party } = await connectedHost();
+    const video = makeVideoHandle();
+    loadVideoFileMock.mockResolvedValue(video);
+    await party.loadVideo({} as File);
+
+    party.clearSubtitles();
+    expect(video.clearSubtitles).toHaveBeenCalled();
   });
 });

@@ -29,6 +29,7 @@ import { generateSecret, makeInvite, normalizeSecret, parseJoinInvite } from './
 import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
 import { emptyStream, loadVideoFile } from './player.js';
 import type { VideoHandle } from './player.js';
+import { parseSubtitles } from './subtitles.js';
 import { getUserMic } from './voice.js';
 import type {
   ChatMessage,
@@ -772,12 +773,21 @@ class WatchPartyImpl implements WatchParty {
     this.updateMediaState();
   }
 
-  async loadSubtitles(_file: File): Promise<void> {
-    throw invalidState('loadSubtitles() is not implemented yet');
+  async loadSubtitles(file: File): Promise<void> {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return; // host-only
+    if (!this._video) return; // needs a video to burn into
+    this._video.setSubtitles(await parseSubtitles(file));
   }
 
   clearSubtitles(): void {
-    throw invalidState('clearSubtitles() is not implemented yet');
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return;
+    this._video?.clearSubtitles();
   }
 
   play(): void {

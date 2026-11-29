@@ -1,12 +1,16 @@
 /**
- * Host-side media pipeline seam. Owns the offscreen <video> (and, in Phase 5,
- * the canvas burn-in + captureStream). index.ts drives it; tests mock it.
+ * Host-side media pipeline seam. Owns the offscreen <video> and the canvas
+ * burn-in + captureStream (subtitles). index.ts drives it; tests mock it.
  */
+
+import type { SubtitleCue } from './subtitles.js';
 
 export interface VideoHandle {
   readonly element: HTMLVideoElement;
   readonly durationMs: number;
   captureStream(): MediaStream;
+  setSubtitles(cues: SubtitleCue[]): void;
+  clearSubtitles(): void;
 }
 
 /** An empty stream the guest answers a receive-only video call with. */
@@ -14,7 +18,7 @@ export function emptyStream(): MediaStream {
   return new MediaStream();
 }
 
-/** Load a local file into a hidden, unmuted <video> (so its audio is capturable). */
+/** Load a local file into a hidden, unmuted <video> with a canvas capture pipeline. */
 export async function loadVideoFile(file: File): Promise<VideoHandle> {
   const url = URL.createObjectURL(file);
   const element = document.createElement('video');
@@ -30,9 +34,52 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
     URL.revokeObjectURL(url);
     throw error;
   }
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  const capture = canvas as unknown as { captureStream(fps: number): MediaStream };
+  const movie = capture.captureStream(30);
+  const elementCapture = element as unknown as { captureStream(): MediaStream };
+  const audioTrack = elementCapture.captureStream().getAudioTracks()[0];
+  if (audioTrack) movie.addTrack(audioTrack); // video + audio share the element clock
+
+  let cues: SubtitleCue[] = [];
+  const draw = () => {
+    const w = element.videoWidth;
+    const h = element.videoHeight;
+    if (w && h) {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.drawImage(element, 0, 0, w, h);
+      const cue = activeCue(cues, element.currentTime * 1000);
+      if (cue) {
+        ctx.font = '24px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'black';
+        ctx.fillStyle = 'white';
+        const y = h - 40;
+        ctx.strokeText(cue.text, w / 2, y);
+        ctx.fillText(cue.text, w / 2, y);
+      }
+    }
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+
   return {
     element,
     durationMs: element.duration * 1000,
-    captureStream: () => (element as unknown as { captureStream(): MediaStream }).captureStream(),
+    captureStream: () => movie,
+    setSubtitles(next) {
+      cues = next;
+    },
+    clearSubtitles() {
+      cues = [];
+    },
   };
+}
+
+function activeCue(cues: SubtitleCue[], t: number): SubtitleCue | undefined {
+  return cues.find((cue) => cue.startMs <= t && t <= cue.endMs);
 }
