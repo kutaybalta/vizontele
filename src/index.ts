@@ -226,7 +226,11 @@ class WatchPartyImpl implements WatchParty {
 
   // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
   private _role: 'host' | 'guest' | null = null;
-  // Reserved for M4: the in-flight host()/join() promise that destroy() rejects.
+  private _guestInvite: { id: string; secret: string } | null = null;
+  // The in-flight host()/join() promise plus its rejecter, so a repeat call
+  // shares the operation and destroy() can reject it (no promise outlives us).
+  private _inFlight: Promise<unknown> | null = null;
+  private _rejectInFlight: ((info: ErrorInfo) => void) | null = null;
   // Terminal flag: flipped by destroy(), and by entering failed/ended.
   private _destroyed = false;
 
@@ -269,12 +273,24 @@ class WatchPartyImpl implements WatchParty {
 
   // ── lifecycle ────────────────────────────────────────────────────────────
 
+  /** Wrap a lifecycle attempt so a repeat call shares it and destroy() can reject it. */
+  private track<T>(run: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this._rejectInFlight = reject;
+      void run()
+        .then(resolve, reject)
+        .finally(() => {
+          this._inFlight = null;
+          this._rejectInFlight = null;
+        });
+    });
+  }
+
   async host(): Promise<Invite> {
     // Idempotent: an already-hosting instance returns its invite unchanged.
     if (this._role === 'host' && this._invite) {
       return this._invite;
     }
-    // Terminal or opposite role: no new lifecycle attempt.
     if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
       throw invalidState('instance is no longer usable');
     }
@@ -285,7 +301,16 @@ class WatchPartyImpl implements WatchParty {
     if (hostingActive) {
       throw invalidState('another instance in this tab is already hosting');
     }
+    // Concurrent host() calls share the in-flight attempt.
+    if (this._inFlight) {
+      return this._inFlight as Promise<Invite>;
+    }
+    const promise = this.track(() => this.runHost());
+    this._inFlight = promise;
+    return promise;
+  }
 
+  private async runHost(): Promise<Invite> {
     const record = readHostRecord();
     const secret = record ? record.secret : generateSecret();
     const resumeId = record ? record.id : undefined;
@@ -350,7 +375,20 @@ class WatchPartyImpl implements WatchParty {
     if (this._role === 'host') {
       throw invalidState('this instance is already a host');
     }
-    // (M4 adds same-invite idempotency while connected/reconnecting.)
+    if (this._role === 'guest') {
+      return this.rejoin(parsed); // idempotency matrix (API §7.1)
+    }
+    // Concurrent join() calls share the in-flight attempt.
+    if (this._inFlight) {
+      return this._inFlight as Promise<void>;
+    }
+    const promise = this.track(() => this.runJoin(parsed));
+    this._inFlight = promise;
+    return promise;
+  }
+
+  private async runJoin(parsed: { id: string; secret: string }): Promise<void> {
+    this.setState('connecting'); // the "joining" phase maps to `connecting`
 
     try {
       await this.ensureGuestPeer();
@@ -364,6 +402,7 @@ class WatchPartyImpl implements WatchParty {
       try {
         await this.guestAttempt(parsed);
         this._role = 'guest';
+        this._guestInvite = parsed;
         this.setState('connected');
         return;
       } catch (error) {
@@ -379,6 +418,24 @@ class WatchPartyImpl implements WatchParty {
 
     this.failInitial(lastError ?? invalidState('join failed'));
     throw lastError ?? invalidState('join failed');
+  }
+
+  /** Same-invite idempotency after the guest role latches (API §7.1). */
+  private async rejoin(parsed: { id: string; secret: string }): Promise<void> {
+    const same =
+      this._guestInvite &&
+      this._guestInvite.id === parsed.id &&
+      this._guestInvite.secret === parsed.secret;
+    if (!same) {
+      throw invalidState('different invite');
+    }
+    if (this._state === 'connected' || this._state === 'live') {
+      return; // live session → resolve immediately
+    }
+    if (this._inFlight) {
+      return this._inFlight as Promise<void>; // connecting/reconnecting → share
+    }
+    throw invalidState('guest session is not active');
   }
 
   /** Create and open the guest's peer once; reused across attempts and retries. */
@@ -489,7 +546,10 @@ class WatchPartyImpl implements WatchParty {
 
   /** Settle an initial lifecycle failure: recoverable → idle; non-recoverable → failed. */
   private failInitial(info: ErrorInfo): void {
-    if (info.recoverable) return;
+    if (info.recoverable) {
+      this.setState('idle'); // initial recoverable failure → retryable from idle
+      return;
+    }
     this.setState('failed');
     this._peer?.destroy();
     this._peer = null;
@@ -498,12 +558,17 @@ class WatchPartyImpl implements WatchParty {
 
   /**
    * Tear down and move to terminal `ended` (from any state, spec §6). Idempotent.
-   * M4 extends this to close data/media connections and reject the in-flight promise.
    */
   destroy(): void {
     if (this._destroyed) return;
+    // Reject any pending host()/join() so no promise outlives the instance.
+    this._rejectInFlight?.(invalidState('destroyed'));
+    this._rejectInFlight = null;
+    this._inFlight = null;
     this._peer?.destroy();
     this._peer = null;
+    this._conn?.close();
+    this._conn = null;
     if (this._role === 'host') {
       clearHostRecord(); // destroy() is the only thing that clears the record
       hostingActive = false;
