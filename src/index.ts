@@ -27,6 +27,8 @@ import {
 } from './protocol.js';
 import { generateSecret, makeInvite, normalizeSecret, parseJoinInvite } from './signaling.js';
 import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
+import { emptyStream, loadVideoFile } from './player.js';
+import type { VideoHandle } from './player.js';
 import { getUserMic } from './voice.js';
 import type {
   ChatMessage,
@@ -232,7 +234,9 @@ class WatchPartyImpl implements WatchParty {
   private _guestAdmitted = false; // host: the single guest slot (admitted only post-hello)
   private _voiceCall: MediaConnectionInstance | null = null;
   private _micStream: MediaStream | null = null;
-  private _voiceHandlerAttached = false; // guest: incoming-call handler registered once
+  private _video: VideoHandle | null = null;
+  private _videoCall: MediaConnectionInstance | null = null;
+  private _playing = false;
 
   // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
   private _role: 'host' | 'guest' | null = null;
@@ -263,11 +267,11 @@ class WatchPartyImpl implements WatchParty {
   }
 
   get duration(): number {
-    return NaN; // media not loaded until Phase 4
+    return this._video ? this._video.durationMs : NaN;
   }
 
   get currentTime(): number {
-    return 0;
+    return this._video ? this._video.element.currentTime * 1000 : 0;
   }
 
   /**
@@ -341,6 +345,7 @@ class WatchPartyImpl implements WatchParty {
         peer = await createPeer(resumeId, peerOptions);
         const id = await waitForPeerOpen(peer);
         peer.on('connection', (conn) => this.handleIncomingConnection(conn));
+        peer.on('call', (call) => this.handleIncomingCall(call));
         // Success: latch the role, persist, resolve.
         const invite = makeInvite(id, secret);
         writeHostRecord({ v: 1, id, secret });
@@ -468,6 +473,7 @@ class WatchPartyImpl implements WatchParty {
     this._peer = peer;
     try {
       await waitForPeerOpen(peer);
+      peer.on('call', (call) => this.handleIncomingCall(call));
     } catch (error) {
       peer.destroy();
       this._peer = null;
@@ -554,6 +560,7 @@ class WatchPartyImpl implements WatchParty {
       this.setState('connected');
       this.emitSystem('joined');
       conn.on('data', (raw) => this.handleDataMessage(raw));
+      this.createVideoCall(); // already playing → join mid-movie
     });
 
     conn.on('close', () => {
@@ -562,6 +569,7 @@ class WatchPartyImpl implements WatchParty {
         this._conn = null;
         this._guestAdmitted = false;
         this.emitSystem('left');
+        this.closeMedia(); // data loss closes media and auto-pauses the movie
         this.setState('connecting'); // host returns to waiting for a guest
       }
     });
@@ -616,9 +624,22 @@ class WatchPartyImpl implements WatchParty {
     });
   }
 
-  /** Guest side: answer an incoming voice call with the local mic. */
+  /** Guest side: dispatch an incoming media call by its metadata type. */
   private handleIncomingCall(call: MediaConnectionInstance): void {
-    if (call.metadata?.type !== 'voice') return; // (video calls arrive in Phase 4)
+    // The host is the only initiator: refuse any incoming media call.
+    if (this._role === 'host') {
+      call.close();
+      return;
+    }
+    if (call.metadata?.type === 'video') {
+      this.handleIncomingVideo(call);
+    } else if (call.metadata?.type === 'voice') {
+      this.handleIncomingVoice(call);
+    }
+  }
+
+  /** Guest side: answer an incoming voice call with the local mic. */
+  private handleIncomingVoice(call: MediaConnectionInstance): void {
     if (this._voiceCall) {
       call.close(); // at most one active voice call
       return;
@@ -632,6 +653,63 @@ class WatchPartyImpl implements WatchParty {
         this._voiceCall = null;
         this.emitter.emit('error', errorInfo('media-error', 'Microphone access denied'));
       });
+  }
+
+  /** Guest side: answer a receive-only video call (no local stream). */
+  private handleIncomingVideo(call: MediaConnectionInstance): void {
+    if (this._videoCall) {
+      call.close(); // at most one active video call
+      return;
+    }
+    this._videoCall = call;
+    this.attachVideoCall(call);
+    call.answer(emptyStream());
+  }
+
+  /** Attach remote-stream + close handling to a video call. */
+  private attachVideoCall(call: MediaConnectionInstance): void {
+    call.on('stream', (remote) => {
+      this.emitter.emit('stream', { kind: 'video', stream: remote });
+      this.setState('live');
+    });
+    call.on('close', () => {
+      if (this._videoCall === call) this._videoCall = null;
+    });
+  }
+
+  /** Host side: create the single video call when playing and a guest is connected. */
+  private createVideoCall(): void {
+    if (this._videoCall || !this._video || !this._playing) return;
+    const guestId = this._conn?.peer;
+    if (!guestId) return;
+    const call = this._peer!.call(guestId, this._video.captureStream(), {
+      metadata: { type: 'video' },
+    });
+    this._videoCall = call;
+    this.attachVideoCall(call);
+  }
+
+  private closeVideoCall(): void {
+    this._videoCall?.close();
+    this._videoCall = null;
+  }
+
+  /** Close all media and pause the movie (data loss / destroy). */
+  private closeMedia(): void {
+    this._voiceCall?.close();
+    this._voiceCall = null;
+    this._videoCall?.close();
+    this._videoCall = null;
+    this._playing = false;
+    this._video?.element.pause();
+  }
+
+  /** Recompute state after a media change (connected / live / connecting). */
+  private updateMediaState(): void {
+    if (this._state === 'failed' || this._state === 'ended') return;
+    if (this._voiceCall) this.setState('live');
+    else if (this._guestAdmitted) this.setState('connected');
+    else this.setState('connecting');
   }
 
   /** Settle an initial lifecycle failure: recoverable → idle; non-recoverable → failed. */
@@ -661,6 +739,8 @@ class WatchPartyImpl implements WatchParty {
     this._conn = null;
     this._voiceCall?.close();
     this._voiceCall = null;
+    this._videoCall?.close();
+    this._videoCall = null;
     this._micStream?.getTracks().forEach((track) => track.stop());
     this._micStream = null;
     if (this._role === 'host') {
@@ -677,8 +757,19 @@ class WatchPartyImpl implements WatchParty {
   // ── media (host-only) ────────────────────────────────────────────────────
   // Implemented in Phases 4–5.
 
-  async loadVideo(_file: File): Promise<void> {
-    throw invalidState('loadVideo() is not implemented yet');
+  async loadVideo(file: File): Promise<void> {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return; // host-only: no-op for a guest
+    this.closeVideoCall();
+    try {
+      this._video = await loadVideoFile(file);
+    } catch {
+      throw errorInfo('media-error', 'Cannot play this file');
+    }
+    this._playing = false;
+    this.updateMediaState();
   }
 
   async loadSubtitles(_file: File): Promise<void> {
@@ -690,15 +781,31 @@ class WatchPartyImpl implements WatchParty {
   }
 
   play(): void {
-    throw invalidState('play() is not implemented yet');
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return; // host-only
+    if (!this._video) return; // nothing loaded
+    this._playing = true;
+    this._video.element.play();
+    this.createVideoCall();
   }
 
   pause(): void {
-    throw invalidState('pause() is not implemented yet');
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return;
+    this._playing = false;
+    this._video?.element.pause();
   }
 
-  seek(_ms: number): void {
-    throw invalidState('seek() is not implemented yet');
+  seek(ms: number): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return;
+    if (this._video) this._video.element.currentTime = ms / 1000;
   }
 
   // ── voice ────────────────────────────────────────────────────────────────
@@ -725,12 +832,8 @@ class WatchPartyImpl implements WatchParty {
       return;
     }
 
-    // Guest: register the incoming-call handler before acquiring the mic, so a
-    // call that arrives early is answered (getUserMedia first) rather than dropped.
-    if (!this._voiceHandlerAttached) {
-      this._peer?.on('call', (call) => this.handleIncomingCall(call));
-      this._voiceHandlerAttached = true;
-    }
+    // Guest: acquire the mic and arm (the incoming-call handler was registered
+    // when the guest peer opened).
     await this.acquireMic();
   }
 

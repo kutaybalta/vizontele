@@ -75,31 +75,17 @@ describe('M1 — instance skeleton', () => {
     expect(seen).toEqual([]); // unsubscribed before the transition
   });
 
-  it('sync stubs throw invalid-state', () => {
+  it('after destroy(), methods throw/reject invalid-state', async () => {
     const party = createWatchParty();
-    expect(captureThrow(() => party.play())).toMatchObject({
-      code: 'invalid-state',
-      recoverable: false,
-    });
-    expect(captureThrow(() => party.pause())).toMatchObject({
-      code: 'invalid-state',
-      recoverable: false,
-    });
+    party.destroy();
+    expect(captureThrow(() => party.play())).toMatchObject({ code: 'invalid-state', recoverable: false });
+    expect(captureThrow(() => party.sendChat('hi'))).toMatchObject({ code: 'invalid-state', recoverable: false });
     expect(captureThrow(() => party.setQuality('high'))).toMatchObject({
       code: 'invalid-state',
       recoverable: false,
     });
-  });
-
-  it('async stubs reject invalid-state', async () => {
-    const party = createWatchParty();
-    await expect(party.loadVideo({} as File)).rejects.toMatchObject({
-      code: 'invalid-state',
-      recoverable: false,
-    });
-    await expect(party.loadSubtitles({} as File)).rejects.toMatchObject({
-      code: 'invalid-state',
-      recoverable: false,
-    });
+    await expect(party.host()).rejects.toMatchObject({ code: 'invalid-state' });
+    await expect(party.loadVideo({} as File)).rejects.toMatchObject({ code: 'invalid-state' });
+    await expect(party.loadSubtitles({} as File)).rejects.toMatchObject({ code: 'invalid-state' });
   });
 });
