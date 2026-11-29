@@ -350,8 +350,10 @@ class WatchPartyImpl implements WatchParty {
       try {
         peer = await createPeer(resumeId, peerOptions);
         const id = await waitForPeerOpen(peer);
-        peer.on('connection', (conn) => this.handleIncomingConnection(conn));
-        peer.on('call', (call) => this.handleIncomingCall(call));
+        const openedPeer = peer; // narrow to non-undefined for the closures below
+        openedPeer.on('connection', (conn) => this.handleIncomingConnection(conn));
+        openedPeer.on('call', (call) => this.handleIncomingCall(call));
+        openedPeer.on('disconnected', () => openedPeer.reconnect()); // local signaling reconnect
         // Success: latch the role, persist, resolve.
         const invite = makeInvite(id, secret);
         writeHostRecord({ v: 1, id, secret });
@@ -427,13 +429,7 @@ class WatchPartyImpl implements WatchParty {
         this.setState('connected');
         this.emitSystem('joined');
         this._conn?.on('data', (raw) => this.handleDataMessage(raw));
-        // Post-session: a dropped data connection starts `reconnecting` (M5).
-        // The ≤5 re-dial retry loop lands in Phase 7.
-        this._conn?.on('close', () => {
-          if (this._role === 'guest' && (this._state === 'connected' || this._state === 'live')) {
-            this.setState('reconnecting');
-          }
-        });
+        this._conn?.on('close', () => this.guestDisconnected());
         return;
       } catch (error) {
         const info = error as ErrorInfo;
@@ -480,6 +476,7 @@ class WatchPartyImpl implements WatchParty {
     try {
       await waitForPeerOpen(peer);
       peer.on('call', (call) => this.handleIncomingCall(call));
+      peer.on('disconnected', () => peer.reconnect()); // local signaling reconnect
     } catch (error) {
       peer.destroy();
       this._peer = null;
@@ -735,6 +732,44 @@ class WatchPartyImpl implements WatchParty {
     if (this._voiceCall) this.setState('live');
     else if (this._guestAdmitted) this.setState('connected');
     else this.setState('connecting');
+  }
+
+  /** Guest side: a dropped data connection starts the re-dial retry loop. */
+  private guestDisconnected(): void {
+    if (this._role !== 'guest') return;
+    if (this._state !== 'connected' && this._state !== 'live') return;
+    this.setState('reconnecting');
+    this.closeMedia();
+    if (this._inFlight) return; // a retry is already running
+    const promise = this.track(() => this.reconnectLoop());
+    this._inFlight = promise;
+  }
+
+  /** Re-dial the same host and re-run hello, ≤5 attempts (spec §6). */
+  private async reconnectLoop(): Promise<void> {
+    const parsed = this._guestInvite;
+    if (!parsed) return;
+    for (let attempt = 0; attempt < JOIN_ATTEMPTS; attempt++) {
+      try {
+        await this.guestAttempt(parsed);
+        this.setState('connected');
+        this._conn?.on('data', (raw) => this.handleDataMessage(raw));
+        this._conn?.on('close', () => this.guestDisconnected());
+        return;
+      } catch (error) {
+        const info = error as ErrorInfo;
+        if (info.code === 'peer-unavailable' && attempt < JOIN_BACKOFF_MS.length) {
+          await delay(JOIN_BACKOFF_MS[attempt]);
+          continue;
+        }
+        break;
+      }
+    }
+    // Exhaustion → ended (the host is gone) + local system left.
+    this.emitSystem('left');
+    this.setState('ended');
+    this._peer?.destroy();
+    this._peer = null;
   }
 
   /** Settle an initial lifecycle failure: recoverable → idle; non-recoverable → failed. */
