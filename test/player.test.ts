@@ -273,9 +273,12 @@ describe('Phase 4 — movie streaming', () => {
     hostPeer.call.mockReturnValue(call);
 
     party.play();
+    expect(party.state).toBe('live');
+    expect(setParameters).toHaveBeenCalledTimes(1);
+    expect(setParameters.mock.calls[0][0].encodings[0].maxBitrate).toBe(8_000_000);
     party.setQuality('low');
-    expect(setParameters).toHaveBeenCalled();
-    expect(setParameters.mock.calls[0][0].encodings[0].maxBitrate).toBe(2_000_000);
+    expect(setParameters).toHaveBeenCalledTimes(2);
+    expect(setParameters.mock.calls[1][0].encodings[0].maxBitrate).toBe(2_000_000);
   });
 
   it('setQuality() is a no-op for a guest', () => {

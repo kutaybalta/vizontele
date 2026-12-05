@@ -17,6 +17,7 @@ export interface EventMap {
   chat: ChatMessage;
   system: SystemMessage;
   error: ErrorInfo;
+  remoteMuted: boolean;
 }
 
 export type EventKey = keyof EventMap;

@@ -110,6 +110,7 @@ export interface WatchParty {
   readonly state: State;
   readonly invite: Invite | null;
   readonly messages: readonly Message[];
+  readonly remoteMuted: boolean;
 
   // media (host-only)
   loadVideo(file: File): Promise<void>;
@@ -137,4 +138,5 @@ export interface WatchParty {
   on(event: 'chat', handler: (message: ChatMessage) => void): () => void;
   on(event: 'system', handler: (message: SystemMessage) => void): () => void;
   on(event: 'error', handler: (error: ErrorInfo) => void): () => void;
+  on(event: 'remoteMuted', handler: (muted: boolean) => void): () => void;
 }

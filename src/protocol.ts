@@ -116,3 +116,8 @@ export function chatStoreToWire(msg: ChatMessage): ChatWireMessage {
 export function makeCtrlMicMuted(value: boolean): CtrlMessage {
   return { type: 'ctrl', op: 'mic-muted', value, ts: Date.now() };
 }
+
+export function isCtrlMicMuted(msg: unknown): msg is CtrlMessage {
+  const m = msg as Record<string, unknown> | null;
+  return !!m && m.type === 'ctrl' && m.op === 'mic-muted' && typeof m.value === 'boolean';
+}

@@ -11,6 +11,7 @@ export interface VideoHandle {
   captureStream(): MediaStream;
   setSubtitles(cues: SubtitleCue[]): void;
   clearSubtitles(): void;
+  destroy?(): void;
 }
 
 /** An empty stream the guest answers a receive-only video call with. */
@@ -44,12 +45,17 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
   if (audioTrack) movie.addTrack(audioTrack); // video + audio share the element clock
 
   let cues: SubtitleCue[] = [];
+  let rafId = 0;
+  let stopped = false;
   const draw = () => {
+    if (stopped) return;
     const w = element.videoWidth;
     const h = element.videoHeight;
     if (w && h) {
-      canvas.width = w;
-      canvas.height = h;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
       ctx.drawImage(element, 0, 0, w, h);
       const cue = activeCue(cues, element.currentTime * 1000);
       if (cue) {
@@ -63,9 +69,9 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
         ctx.fillText(cue.text, w / 2, y);
       }
     }
-    requestAnimationFrame(draw);
+    rafId = requestAnimationFrame(draw);
   };
-  requestAnimationFrame(draw);
+  rafId = requestAnimationFrame(draw);
 
   return {
     element,
@@ -76,6 +82,13 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
     },
     clearSubtitles() {
       cues = [];
+    },
+    destroy() {
+      stopped = true;
+      cancelAnimationFrame(rafId);
+      element.pause();
+      movie.getTracks().forEach((track) => track.stop());
+      URL.revokeObjectURL(url);
     },
   };
 }

@@ -225,4 +225,37 @@ describe('M3 — join() + handshake', () => {
     expect(guestPeer.connect).toHaveBeenCalledTimes(5);
     expect(party.state).toBe('idle');
   });
+
+  it('hello-error still rejects auth-failed when conn.close() synchronously emits close', async () => {
+    const conn = makeConn('host-id');
+    conn.close.mockImplementation(() => conn.emit('close'));
+    const guestPeer = makePeer('guest-id');
+    guestPeer.connect.mockReturnValue(conn);
+    createPeerMock.mockResolvedValue(guestPeer);
+
+    const party = createWatchParty();
+    const pending = party.join(`#host-id:${SECRET}`);
+    await flush();
+    conn.emit('open');
+    conn.emit('data', { type: 'hello-error', reason: 'auth-failed' });
+
+    await expect(pending).rejects.toMatchObject({ code: 'auth-failed', recoverable: false });
+    expect(guestPeer.connect).toHaveBeenCalledTimes(1);
+    expect(party.state).toBe('failed');
+  });
+
+  it('peer-level error during connect fails fast without waiting for handshake timeout', async () => {
+    const conn = makeConn('host-id');
+    const guestPeer = makePeer('guest-id');
+    guestPeer.connect.mockReturnValue(conn);
+    createPeerMock.mockResolvedValue(guestPeer);
+
+    const party = createWatchParty();
+    const pending = party.join(`#host-id:${SECRET}`);
+    await flush();
+    guestPeer.emit('error', { type: 'invalid-id' });
+
+    await expect(pending).rejects.toMatchObject({ code: 'invalid-invite', recoverable: false });
+    expect(party.state).toBe('failed');
+  });
 });

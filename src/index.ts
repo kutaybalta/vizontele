@@ -17,6 +17,7 @@ import {
   PROTOCOL_VERSION,
   chatStoreToWire,
   chatWireToStore,
+  isCtrlMicMuted,
   isGuestHello,
   isHelloError,
   isHostHello,
@@ -241,6 +242,7 @@ class WatchPartyImpl implements WatchParty {
   private _video: VideoHandle | null = null;
   private _videoCall: MediaConnectionInstance | null = null;
   private _playing = false;
+  private _remoteMuted = false;
   private _quality: Quality;
 
   // Latches to 'host' on host() success (M2); 'guest' on join() success (M3).
@@ -270,6 +272,10 @@ class WatchPartyImpl implements WatchParty {
 
   get messages(): readonly Message[] {
     return this._messages;
+  }
+
+  get remoteMuted(): boolean {
+    return this._remoteMuted;
   }
 
   get duration(): number {
@@ -353,7 +359,9 @@ class WatchPartyImpl implements WatchParty {
         const openedPeer = peer; // narrow to non-undefined for the closures below
         openedPeer.on('connection', (conn) => this.handleIncomingConnection(conn));
         openedPeer.on('call', (call) => this.handleIncomingCall(call));
-        openedPeer.on('disconnected', () => openedPeer.reconnect()); // local signaling reconnect
+        openedPeer.on('disconnected', () => {
+          if (!openedPeer.destroyed) openedPeer.reconnect();
+        }); // local signaling reconnect
         // Success: latch the role, persist, resolve.
         const invite = makeInvite(id, secret);
         writeHostRecord({ v: 1, id, secret });
@@ -373,6 +381,7 @@ class WatchPartyImpl implements WatchParty {
           attempt < RESUME_RETRY_DELAYS_MS.length
         ) {
           await delay(RESUME_RETRY_DELAYS_MS[attempt]);
+          if (this._destroyed) return this._invite!;
           continue;
         }
         lastError = mapHostPeerError(type);
@@ -435,6 +444,7 @@ class WatchPartyImpl implements WatchParty {
         const info = error as ErrorInfo;
         if (info.code === 'peer-unavailable' && attempt < JOIN_BACKOFF_MS.length) {
           await delay(JOIN_BACKOFF_MS[attempt]);
+          if (this._destroyed) return;
           continue;
         }
         lastError = info;
@@ -476,7 +486,9 @@ class WatchPartyImpl implements WatchParty {
     try {
       await waitForPeerOpen(peer);
       peer.on('call', (call) => this.handleIncomingCall(call));
-      peer.on('disconnected', () => peer.reconnect()); // local signaling reconnect
+      peer.on('disconnected', () => {
+        if (!peer.destroyed) peer.reconnect();
+      }); // local signaling reconnect
     } catch (error) {
       peer.destroy();
       this._peer = null;
@@ -486,18 +498,28 @@ class WatchPartyImpl implements WatchParty {
 
   /** One dial + handshake: send guest `hello`, wait for the host reply. */
   private guestAttempt(parsed: { id: string; secret: string }): Promise<void> {
-    const conn = this._peer!.connect(parsed.id, { serialization: 'json' });
+    const peer = this._peer!;
+    const conn = peer.connect(parsed.id, { serialization: 'json' });
     this._conn = conn;
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       let timeout: ReturnType<typeof setTimeout> | undefined;
+      const onPeerError = (error: unknown) => {
+        finish(() => {
+          conn.close();
+          reject(mapGuestPeerError(errorType(error)));
+        });
+      };
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
         if (timeout) clearTimeout(timeout);
+        (peer as { off?: (e: string, cb: (err: unknown) => void) => void }).off?.('error', onPeerError);
         fn();
       };
+      // PeerJS reports peer-unavailable / invalid-id / signaling failures on Peer, not DataConnection.
+      peer.on('error', onPeerError);
       timeout = setTimeout(() => {
         finish(() => {
           conn.close();
@@ -508,16 +530,22 @@ class WatchPartyImpl implements WatchParty {
       conn.on('open', () => conn.send(makeGuestHello(parsed.secret)));
 
       conn.on('data', (raw) => {
+        if (settled) return;
         if (isHostHello(raw)) {
           if (raw.version !== PROTOCOL_VERSION) {
-            sendHelloError(conn, 'version-mismatch');
-            finish(() => reject(errorInfo('version-mismatch', 'Protocol version mismatch')));
+            finish(() => {
+              sendHelloError(conn, 'version-mismatch');
+              reject(errorInfo('version-mismatch', 'Protocol version mismatch'));
+            });
           } else {
             finish(resolve);
           }
         } else if (isHelloError(raw)) {
-          conn.close();
-          finish(() => reject(helloErrorToInfo(raw.reason)));
+          // Settle BEFORE conn.close(): PeerJS emits 'close' synchronously inside close().
+          finish(() => {
+            conn.close();
+            reject(helloErrorToInfo(raw.reason));
+          });
         }
       });
 
@@ -534,12 +562,14 @@ class WatchPartyImpl implements WatchParty {
 
   /** Host side: validate + admit/reject one incoming guest connection. */
   private handleIncomingConnection(conn: DataConnectionInstance): void {
+    let handshook = false;
     const timeout = setTimeout(() => {
       conn.close(); // a silent connection never owns the slot
     }, HANDSHAKE_TIMEOUT_MS);
 
     conn.on('data', (raw) => {
-      if (!isGuestHello(raw)) return; // ignore non-hello data
+      if (handshook || !isGuestHello(raw)) return; // ignore non-hello and post-handshake hellos
+      handshook = true;
       clearTimeout(timeout);
 
       if (raw.version !== PROTOCOL_VERSION) {
@@ -578,8 +608,13 @@ class WatchPartyImpl implements WatchParty {
     });
   }
 
-  /** Dispatch post-handshake data messages: chat (and `ctrl` in Phase 3). */
+  /** Dispatch post-handshake data messages: chat and `ctrl`. */
   private handleDataMessage(raw: unknown): void {
+    if (isCtrlMicMuted(raw)) {
+      this._remoteMuted = raw.value;
+      this.emitter.emit('remoteMuted', raw.value);
+      return;
+    }
     const chat = chatWireToStore(raw);
     if (chat) {
       chat.text = truncateChatText(chat.text); // truncate on receipt
@@ -709,6 +744,12 @@ class WatchPartyImpl implements WatchParty {
     });
     this._videoCall = call;
     this.attachVideoCall(call);
+    // Guest answers with an empty stream so host never gets a 'stream' event; mark live & cap bitrate here.
+    this.setState('live');
+    this.applyBitrate();
+    call.peerConnection?.addEventListener?.('signalingstatechange', () => {
+      if (call.peerConnection?.signalingState === 'stable') this.applyBitrate();
+    });
   }
 
   private closeVideoCall(): void {
@@ -723,13 +764,14 @@ class WatchPartyImpl implements WatchParty {
     this._videoCall?.close();
     this._videoCall = null;
     this._playing = false;
+    this._remoteMuted = false;
     this._video?.element.pause();
   }
 
   /** Recompute state after a media change (connected / live / connecting). */
   private updateMediaState(): void {
     if (this._state === 'failed' || this._state === 'ended') return;
-    if (this._voiceCall) this.setState('live');
+    if (this._voiceCall || this._videoCall) this.setState('live');
     else if (this._guestAdmitted) this.setState('connected');
     else this.setState('connecting');
   }
@@ -750,8 +792,10 @@ class WatchPartyImpl implements WatchParty {
     const parsed = this._guestInvite;
     if (!parsed) return;
     for (let attempt = 0; attempt < JOIN_ATTEMPTS; attempt++) {
+      if (this._destroyed || !this._peer) return;
       try {
         await this.guestAttempt(parsed);
+        if (this._destroyed) return;
         this.setState('connected');
         this._conn?.on('data', (raw) => this.handleDataMessage(raw));
         this._conn?.on('close', () => this.guestDisconnected());
@@ -765,6 +809,7 @@ class WatchPartyImpl implements WatchParty {
         break;
       }
     }
+    if (this._destroyed) return;
     // Exhaustion → ended (the host is gone) + local system left.
     this.emitSystem('left');
     this.setState('ended');
@@ -801,6 +846,8 @@ class WatchPartyImpl implements WatchParty {
     this._voiceCall = null;
     this._videoCall?.close();
     this._videoCall = null;
+    this._video?.destroy?.();
+    this._video = null;
     this._micStream?.getTracks().forEach((track) => track.stop());
     this._micStream = null;
     if (this._role === 'host') {
@@ -823,6 +870,8 @@ class WatchPartyImpl implements WatchParty {
     }
     if (this._role !== 'host') return; // host-only: no-op for a guest
     this.closeVideoCall();
+    this._video?.destroy?.();
+    this._video = null;
     try {
       this._video = await loadVideoFile(file);
     } catch {
@@ -856,7 +905,7 @@ class WatchPartyImpl implements WatchParty {
     if (this._role !== 'host') return; // host-only
     if (!this._video) return; // nothing loaded
     this._playing = true;
-    this._video.element.play();
+    Promise.resolve(this._video.element.play()).catch(() => {});
     this.createVideoCall();
   }
 
@@ -912,7 +961,7 @@ class WatchPartyImpl implements WatchParty {
     }
     const track = this._micStream?.getAudioTracks()[0];
     if (track) track.enabled = !muted;
-    this._conn?.send(makeCtrlMicMuted(muted));
+    if (this._conn && this._conn.open !== false) this._conn.send(makeCtrlMicMuted(muted));
   }
 
   // ── chat ─────────────────────────────────────────────────────────────────

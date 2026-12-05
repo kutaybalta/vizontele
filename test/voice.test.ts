@@ -233,4 +233,22 @@ describe('Phase 3 — voice', () => {
     getUserMicMock.mockRejectedValue(new Error('denied'));
     await expect(party.enableVoice()).rejects.toMatchObject({ code: 'media-error', recoverable: false });
   });
+
+  it('incoming ctrl mic-muted updates remoteMuted and emits remoteMuted', async () => {
+    const { party, conn } = await connectedHost();
+    const events: boolean[] = [];
+    party.on('remoteMuted', (v) => events.push(v));
+
+    expect(party.remoteMuted).toBe(false);
+    conn.emit('data', { type: 'ctrl', op: 'mic-muted', value: true, ts: 1 });
+    expect(party.remoteMuted).toBe(true);
+    conn.emit('data', { type: 'ctrl', op: 'mic-muted', value: false, ts: 2 });
+    expect(party.remoteMuted).toBe(false);
+    expect(events).toEqual([true, false]);
+
+    // Resets to false when the guest disconnects.
+    conn.emit('data', { type: 'ctrl', op: 'mic-muted', value: true, ts: 3 });
+    conn.emit('close');
+    expect(party.remoteMuted).toBe(false);
+  });
 });
