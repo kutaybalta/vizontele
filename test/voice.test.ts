@@ -65,11 +65,11 @@ function makeConn(peerId: string): FakeConn {
   };
 }
 
-function makeCall(): FakeCall {
+function makeCall(peer = 'host-id', metadata: { type: string } = { type: 'voice' }): FakeCall {
   const handlers: Record<string, Array<(arg?: unknown) => void>> = {};
   return {
-    metadata: { type: 'voice' },
-    peer: 'remote-id',
+    metadata,
+    peer,
     answer: vi.fn(),
     close: vi.fn(),
     on(event, cb) {
@@ -250,5 +250,37 @@ describe('Phase 3 — voice', () => {
     conn.emit('data', { type: 'ctrl', op: 'mic-muted', value: true, ts: 3 });
     conn.emit('close');
     expect(party.remoteMuted).toBe(false);
+  });
+
+  it('guest rejects incoming media calls from non-host peers, before handshake, or with unknown type', async () => {
+    // 1. Before handshake completes (connecting state)
+    const conn = makeConn('host-id');
+    const guestPeer = makePeer('guest-id');
+    guestPeer.connect.mockReturnValue(conn);
+    createPeerMock.mockResolvedValue(guestPeer);
+    const party = createWatchParty();
+    const pending = party.join(`#host-id:${SECRET}`);
+    await flush();
+
+    const preAuthCall = makeCall('host-id');
+    guestPeer.emit('call', preAuthCall);
+    expect(preAuthCall.close).toHaveBeenCalled();
+    expect(getUserMicMock).not.toHaveBeenCalled();
+
+    // Complete handshake
+    conn.emit('open');
+    conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    await pending;
+
+    // 2. Spoofed peer ID while connected
+    const attackerCall = makeCall('attacker-id');
+    guestPeer.emit('call', attackerCall);
+    expect(attackerCall.close).toHaveBeenCalled();
+    expect(getUserMicMock).not.toHaveBeenCalled();
+
+    // 3. Unknown metadata.type from host
+    const unknownCall = makeCall('host-id', { type: 'unknown' });
+    guestPeer.emit('call', unknownCall);
+    expect(unknownCall.close).toHaveBeenCalled();
   });
 });

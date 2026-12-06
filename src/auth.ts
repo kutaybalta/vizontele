@@ -11,4 +11,8 @@ export const HANDSHAKE_TIMEOUT_MS = 5000;
 /** Fallback close delay after sending `hello-error` (never close in the same tick as send). */
 export const HELLO_ERROR_CLOSE_MS = 500;
 
+/** Max concurrent unauthenticated DataConnections awaiting handshake on the host. */
+// ponytail: fixed cap; add per-peer rate limiting if rooms become publicly discoverable.
+export const MAX_PENDING_CONNS = 4;
+
 export type HelloErrorReason = HelloErrorMessage['reason'];

@@ -258,4 +258,23 @@ describe('M3 — join() + handshake', () => {
     await expect(pending).rejects.toMatchObject({ code: 'invalid-invite', recoverable: false });
     expect(party.state).toBe('failed');
   });
+
+  it('host caps concurrent pending pre-auth DataConnections at 4', async () => {
+    const hostPeer = makePeer('host-id');
+    createPeerMock.mockResolvedValue(hostPeer);
+    const party = createWatchParty();
+    await party.host();
+
+    const conns = Array.from({ length: 5 }, (_, i) => makeConn(`p-${i}`));
+    conns.forEach((c) => hostPeer.emit('connection', c));
+
+    for (let i = 0; i < 4; i++) expect(conns[i].close).not.toHaveBeenCalled();
+    expect(conns[4].close).toHaveBeenCalled();
+
+    // Closing one frees a pending slot
+    conns[0].emit('close');
+    const next = makeConn('p-next');
+    hostPeer.emit('connection', next);
+    expect(next.close).not.toHaveBeenCalled();
+  });
 });

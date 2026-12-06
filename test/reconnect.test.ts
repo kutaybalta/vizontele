@@ -18,6 +18,7 @@ interface FakeConn {
 interface FakePeer {
   id: string;
   destroy: ReturnType<typeof vi.fn>;
+  reconnect: ReturnType<typeof vi.fn>;
   connect: ReturnType<typeof vi.fn>;
   on(event: string, cb: (arg?: unknown) => void): void;
   emit(event: string, arg?: unknown): void;
@@ -60,6 +61,7 @@ function makePeer(id: string): FakePeer {
   return {
     id,
     destroy: vi.fn(),
+    reconnect: vi.fn(),
     connect: vi.fn(() => makeConn(id)),
     on(event, cb) {
       (handlers[event] ??= []).push(cb);
@@ -141,5 +143,24 @@ describe('Phase 7 — guest reconnect', () => {
     expect(party.state).toBe('ended');
     expect(systems).toContain('left');
     expect(guestPeer.connect).toHaveBeenCalledTimes(6); // 1 join + 5 retries
+  });
+
+  it('caps peer.reconnect() on signaling disconnects with backoff and emits signaling-error', async () => {
+    const hostPeer = makePeer('host-id');
+    createPeerMock.mockResolvedValue(hostPeer);
+    const party = createWatchParty();
+    await party.host();
+
+    const errors: unknown[] = [];
+    party.on('error', (e) => errors.push(e));
+
+    vi.useFakeTimers();
+    for (let i = 0; i < 4; i++) {
+      hostPeer.emit('disconnected');
+      await vi.runAllTimersAsync();
+    }
+
+    expect(hostPeer.reconnect).toHaveBeenCalledTimes(3);
+    expect(errors).toEqual([expect.objectContaining({ code: 'signaling-error', recoverable: true })]);
   });
 });

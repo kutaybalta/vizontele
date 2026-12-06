@@ -50,11 +50,11 @@ function makeConn(peerId: string): FakeConn {
   };
 }
 
-function makeCall(type = 'voice'): FakeCall {
+function makeCall(type = 'voice', peer = 'host-id'): FakeCall {
   const handlers: Record<string, Array<(arg?: unknown) => void>> = {};
   return {
     metadata: { type },
-    peer: 'remote-id',
+    peer,
     answer: vi.fn(),
     close: vi.fn(),
     peerConnection: undefined,

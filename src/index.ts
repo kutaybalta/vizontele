@@ -11,7 +11,7 @@ import type { EventKey, Handler } from './state.js';
 import { DEFAULT_ICE_SERVERS } from './ice.js';
 import { createPeer } from './peer.js';
 import type { DataConnectionInstance, MediaConnectionInstance, PeerInstance } from './peer.js';
-import { HANDSHAKE_TIMEOUT_MS, HELLO_ERROR_CLOSE_MS } from './auth.js';
+import { HANDSHAKE_TIMEOUT_MS, HELLO_ERROR_CLOSE_MS, MAX_PENDING_CONNS } from './auth.js';
 import { truncateChatText } from './chat.js';
 import {
   PROTOCOL_VERSION,
@@ -144,6 +144,8 @@ let hostingActive = false;
 
 /** Host-resume retry delays after `unavailable-id` (spec §6). */
 const RESUME_RETRY_DELAYS_MS = [1000, 2000, 3000];
+/** Local signaling reconnect backoff delays after `peer.on('disconnected')`. */
+const SIGNALING_RETRY_DELAYS_MS = [1000, 2000, 4000];
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -236,6 +238,7 @@ class WatchPartyImpl implements WatchParty {
   private _messages: Message[] = [];
   private _peer: PeerInstance | null = null;
   private _conn: DataConnectionInstance | null = null;
+  private readonly _pendingConns = new Set<DataConnectionInstance>();
   private _guestAdmitted = false; // host: the single guest slot (admitted only post-hello)
   private _voiceCall: MediaConnectionInstance | null = null;
   private _micStream: MediaStream | null = null;
@@ -359,9 +362,7 @@ class WatchPartyImpl implements WatchParty {
         const openedPeer = peer; // narrow to non-undefined for the closures below
         openedPeer.on('connection', (conn) => this.handleIncomingConnection(conn));
         openedPeer.on('call', (call) => this.handleIncomingCall(call));
-        openedPeer.on('disconnected', () => {
-          if (!openedPeer.destroyed) openedPeer.reconnect();
-        }); // local signaling reconnect
+        this.attachSignalingReconnect(openedPeer);
         // Success: latch the role, persist, resolve.
         const invite = makeInvite(id, secret);
         writeHostRecord({ v: 1, id, secret });
@@ -486,14 +487,33 @@ class WatchPartyImpl implements WatchParty {
     try {
       await waitForPeerOpen(peer);
       peer.on('call', (call) => this.handleIncomingCall(call));
-      peer.on('disconnected', () => {
-        if (!peer.destroyed) peer.reconnect();
-      }); // local signaling reconnect
+      this.attachSignalingReconnect(peer);
     } catch (error) {
       peer.destroy();
       this._peer = null;
       throw mapGuestPeerError(errorType(error));
     }
+  }
+
+  /** Bounded backoff reconnect on local PeerJS signaling disconnects. */
+  private attachSignalingReconnect(peer: PeerInstance): void {
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    peer.on('open', () => {
+      attempts = 0;
+    });
+    peer.on('disconnected', () => {
+      if (peer.destroyed || this._destroyed || timer !== undefined) return;
+      if (attempts >= SIGNALING_RETRY_DELAYS_MS.length) {
+        this.emitter.emit('error', errorInfo('signaling-error', 'Signaling is unavailable'));
+        return;
+      }
+      const wait = SIGNALING_RETRY_DELAYS_MS[attempts++];
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!peer.destroyed && !this._destroyed) peer.reconnect();
+      }, wait);
+    });
   }
 
   /** One dial + handshake: send guest `hello`, wait for the host reply. */
@@ -562,14 +582,22 @@ class WatchPartyImpl implements WatchParty {
 
   /** Host side: validate + admit/reject one incoming guest connection. */
   private handleIncomingConnection(conn: DataConnectionInstance): void {
+    if (this._pendingConns.size >= MAX_PENDING_CONNS) {
+      conn.close();
+      return;
+    }
+    this._pendingConns.add(conn);
+
     let handshook = false;
     const timeout = setTimeout(() => {
+      this._pendingConns.delete(conn);
       conn.close(); // a silent connection never owns the slot
     }, HANDSHAKE_TIMEOUT_MS);
 
     conn.on('data', (raw) => {
       if (handshook || !isGuestHello(raw)) return; // ignore non-hello and post-handshake hellos
       handshook = true;
+      this._pendingConns.delete(conn);
       clearTimeout(timeout);
 
       if (raw.version !== PROTOCOL_VERSION) {
@@ -597,6 +625,7 @@ class WatchPartyImpl implements WatchParty {
     });
 
     conn.on('close', () => {
+      this._pendingConns.delete(conn);
       clearTimeout(timeout);
       if (this._conn === conn) {
         this._conn = null;
@@ -617,6 +646,7 @@ class WatchPartyImpl implements WatchParty {
     }
     const chat = chatWireToStore(raw);
     if (chat) {
+      chat.from = this._role === 'host' ? 'guest' : 'host'; // bind to remote peer's role
       chat.text = truncateChatText(chat.text); // truncate on receipt
       this._messages.push(chat);
       this.emitter.emit('chat', chat);
@@ -664,8 +694,12 @@ class WatchPartyImpl implements WatchParty {
 
   /** Guest side: dispatch an incoming media call by its metadata type. */
   private handleIncomingCall(call: MediaConnectionInstance): void {
-    // The host is the only initiator: refuse any incoming media call.
-    if (this._role === 'host') {
+    // Only an active guest accepts calls, and only from the authenticated host.
+    if (
+      this._role !== 'guest' ||
+      (this._state !== 'connected' && this._state !== 'live') ||
+      call.peer !== this._guestInvite?.id
+    ) {
       call.close();
       return;
     }
@@ -673,6 +707,8 @@ class WatchPartyImpl implements WatchParty {
       this.handleIncomingVideo(call);
     } else if (call.metadata?.type === 'voice') {
       this.handleIncomingVoice(call);
+    } else {
+      call.close();
     }
   }
 
@@ -842,6 +878,8 @@ class WatchPartyImpl implements WatchParty {
     this._peer = null;
     this._conn?.close();
     this._conn = null;
+    this._pendingConns.forEach((c) => c.close());
+    this._pendingConns.clear();
     this._voiceCall?.close();
     this._voiceCall = null;
     this._videoCall?.close();
