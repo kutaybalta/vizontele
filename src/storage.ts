@@ -29,35 +29,41 @@ function getStorage(): Storage | null {
 export function readHostRecord(): HostRecord | null {
   const storage = getStorage();
   if (storage) {
+    let raw: string | null;
     try {
-      const raw = storage.getItem(HOST_STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw) as { v?: unknown; id?: unknown; secret?: unknown };
-        if (
-          parsed.v === HOST_STORAGE_VERSION &&
-          typeof parsed.id === 'string' &&
-          typeof parsed.secret === 'string'
-        ) {
-          return { v: 1, id: parsed.id, secret: parsed.secret };
-        }
-      }
-      return null; // sessionStorage works and has no valid record
+      raw = storage.getItem(HOST_STORAGE_KEY);
     } catch {
-      // unreadable storage → fall through to the in-memory record
+      return typeof window !== 'undefined' ? memoryRecord : null;
     }
+    if (raw === null) return null;
+    try {
+      const parsed = JSON.parse(raw) as { v?: unknown; id?: unknown; secret?: unknown } | null;
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        parsed.v === HOST_STORAGE_VERSION &&
+        typeof parsed.id === 'string' &&
+        typeof parsed.secret === 'string'
+      ) {
+        return { v: 1, id: parsed.id, secret: parsed.secret };
+      }
+    } catch {
+      // malformed JSON in working storage → ignore rather than returning stale memoryRecord
+    }
+    return null;
   }
-  return memoryRecord;
+  return typeof window !== 'undefined' ? memoryRecord : null;
 }
 
 /** Persist the host record; never throws — a storage failure degrades to memory. */
 export function writeHostRecord(record: HostRecord): void {
-  memoryRecord = record;
+  if (typeof window !== 'undefined') memoryRecord = record;
   const storage = getStorage();
   if (storage) {
     try {
       storage.setItem(HOST_STORAGE_KEY, JSON.stringify(record));
     } catch {
-      // memoryRecord already set above
+      // memoryRecord already set above in browser
     }
   }
 }

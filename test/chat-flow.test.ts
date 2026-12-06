@@ -151,7 +151,9 @@ describe('Phase 2 — chat + system messages', () => {
 
   it('binds received chat.from to the remote peer role (ignores spoofed from)', async () => {
     const { party, conn } = await connectedHost();
+    const before = party.messages;
     conn.emit('data', { type: 'chat', id: 'spoof', from: 'host', text: 'im host', ts: 123 });
+    expect(party.messages).not.toBe(before);
     const chat = party.messages.find((m) => m.kind === 'chat');
     expect(chat?.from).toBe('guest');
   });

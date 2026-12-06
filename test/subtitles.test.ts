@@ -37,4 +37,12 @@ describe('Phase 5 — subtitle parsing', () => {
     const cues = await parseSubtitles(fakeFile(srt, 'subs.srt'));
     expect(cues).toEqual([{ startMs: 1000, endMs: 4000, text: 'OK' }]);
   });
+
+  it('parses WebVTT cue settings and 1-2 digit fractional seconds', async () => {
+    expect(parseTimestamp('00:01.5')).toBe(1500);
+    expect(parseTimestamp('00:01.25 align:start position:50%')).toBe(1250);
+    const vtt = 'WEBVTT\n\n00:01.5 --> 00:03.25 align:start position:50%\nLine 1\nLine 2';
+    const cues = await parseSubtitles(fakeFile(vtt, 'subs.vtt'));
+    expect(cues).toEqual([{ startMs: 1500, endMs: 3250, text: 'Line 1\nLine 2' }]);
+  });
 });

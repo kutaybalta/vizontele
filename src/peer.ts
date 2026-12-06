@@ -24,6 +24,9 @@ export interface PeerOptions {
  * dependency out of the way in unit tests, which inject a mocked peer.
  */
 export async function createPeer(id: string | undefined, options: PeerOptions): Promise<Peer> {
+  if (typeof window === 'undefined') {
+    throw { type: 'browser-incompatible' };
+  }
   const { Peer: PeerCtor } = await import('peerjs');
   const peerOptions = {
     debug: options.debug ? 3 : 0,

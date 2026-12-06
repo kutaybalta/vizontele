@@ -235,13 +235,14 @@ class WatchPartyImpl implements WatchParty {
   private readonly _options: WatchPartyOptions;
   private _state: State = 'idle';
   private _invite: Invite | null = null;
-  private _messages: Message[] = [];
+  private _messages: readonly Message[] = [];
   private _peer: PeerInstance | null = null;
   private _conn: DataConnectionInstance | null = null;
   private readonly _pendingConns = new Set<DataConnectionInstance>();
   private _guestAdmitted = false; // host: the single guest slot (admitted only post-hello)
   private _voiceCall: MediaConnectionInstance | null = null;
   private _micStream: MediaStream | null = null;
+  private _micPromise: Promise<MediaStream> | null = null;
   private _video: VideoHandle | null = null;
   private _videoCall: MediaConnectionInstance | null = null;
   private _playing = false;
@@ -358,7 +359,15 @@ class WatchPartyImpl implements WatchParty {
       let peer: PeerInstance | undefined;
       try {
         peer = await createPeer(resumeId, peerOptions);
+        if (this._destroyed) {
+          peer.destroy();
+          throw invalidState('destroyed');
+        }
         const id = await waitForPeerOpen(peer);
+        if (this._destroyed) {
+          peer.destroy();
+          throw invalidState('destroyed');
+        }
         const openedPeer = peer; // narrow to non-undefined for the closures below
         openedPeer.on('connection', (conn) => this.handleIncomingConnection(conn));
         openedPeer.on('call', (call) => this.handleIncomingCall(call));
@@ -483,9 +492,18 @@ class WatchPartyImpl implements WatchParty {
       peerServer: this._options.peerServer,
       debug: this._options.debug,
     });
+    if (this._destroyed) {
+      peer.destroy();
+      throw invalidState('destroyed');
+    }
     this._peer = peer;
     try {
       await waitForPeerOpen(peer);
+      if (this._destroyed) {
+        peer.destroy();
+        this._peer = null;
+        throw invalidState('destroyed');
+      }
       peer.on('call', (call) => this.handleIncomingCall(call));
       this.attachSignalingReconnect(peer);
     } catch (error) {
@@ -637,18 +655,24 @@ class WatchPartyImpl implements WatchParty {
     });
   }
 
+  /** Update remoteMuted and emit only on change. */
+  private setRemoteMuted(next: boolean): void {
+    if (this._remoteMuted === next) return;
+    this._remoteMuted = next;
+    this.emitter.emit('remoteMuted', next);
+  }
+
   /** Dispatch post-handshake data messages: chat and `ctrl`. */
   private handleDataMessage(raw: unknown): void {
     if (isCtrlMicMuted(raw)) {
-      this._remoteMuted = raw.value;
-      this.emitter.emit('remoteMuted', raw.value);
+      this.setRemoteMuted(raw.value);
       return;
     }
     const chat = chatWireToStore(raw);
     if (chat) {
       chat.from = this._role === 'host' ? 'guest' : 'host'; // bind to remote peer's role
       chat.text = truncateChatText(chat.text); // truncate on receipt
-      this._messages.push(chat);
+      this._messages = [...this._messages, chat];
       this.emitter.emit('chat', chat);
     }
   }
@@ -661,15 +685,28 @@ class WatchPartyImpl implements WatchParty {
       event,
       ts: Date.now(),
     };
-    this._messages.push(message);
+    this._messages = [...this._messages, message];
     this.emitter.emit('system', message);
   }
 
-  /** Acquire and cache the local mic stream (reused across calls). */
-  private async ensureMic(): Promise<MediaStream> {
-    if (this._micStream) return this._micStream;
-    this._micStream = await getUserMic();
-    return this._micStream;
+  /** Acquire and cache the local mic stream (reused & deduplicated across calls). */
+  private ensureMic(): Promise<MediaStream> {
+    if (this._micStream) return Promise.resolve(this._micStream);
+    if (!this._micPromise) {
+      this._micPromise = getUserMic()
+        .then((stream) => {
+          if (this._destroyed) {
+            stream.getTracks().forEach((t) => t.stop());
+            throw invalidState('instance is no longer usable');
+          }
+          this._micStream = stream;
+          return stream;
+        })
+        .finally(() => {
+          this._micPromise = null;
+        });
+    }
+    return this._micPromise;
   }
 
   /** `ensureMic` with the getUserMedia failure mapped to `media-error`. */
@@ -721,7 +758,13 @@ class WatchPartyImpl implements WatchParty {
     this._voiceCall = call;
     this.attachVoiceCall(call);
     this.ensureMic()
-      .then((mic) => call.answer(mic))
+      .then((mic) => {
+        if (this._destroyed || this._voiceCall !== call) {
+          call.close();
+          return;
+        }
+        call.answer(mic);
+      })
       .catch(() => {
         call.close();
         this._voiceCall = null;
@@ -764,7 +807,7 @@ class WatchPartyImpl implements WatchParty {
       if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
       params.encodings[0].maxBitrate = maxBitrate;
       (params as { degradationPreference?: string }).degradationPreference = 'maintain-resolution';
-      sender.setParameters(params);
+      Promise.resolve(sender.setParameters(params)).catch(() => {});
     } catch {
       // feature-detect: Firefox limits setParameters; ignore.
     }
@@ -800,7 +843,7 @@ class WatchPartyImpl implements WatchParty {
     this._videoCall?.close();
     this._videoCall = null;
     this._playing = false;
-    this._remoteMuted = false;
+    this.setRemoteMuted(false);
     this._video?.element.pause();
   }
 
@@ -870,6 +913,7 @@ class WatchPartyImpl implements WatchParty {
    */
   destroy(): void {
     if (this._destroyed) return;
+    this._destroyed = true;
     // Reject any pending host()/join() so no promise outlives the instance.
     this._rejectInFlight?.(invalidState('destroyed'));
     this._rejectInFlight = null;
@@ -892,11 +936,14 @@ class WatchPartyImpl implements WatchParty {
       clearHostRecord(); // destroy() is the only thing that clears the record
       hostingActive = false;
     }
-    if (this._state !== 'ended') {
-      this._state = 'ended';
-      this.emitter.emit('state', 'ended');
+    try {
+      if (this._state !== 'ended') {
+        this._state = 'ended';
+        this.emitter.emit('state', 'ended');
+      }
+    } finally {
+      this.emitter.removeAllListeners();
     }
-    this._destroyed = true;
   }
 
   // ── media (host-only) ────────────────────────────────────────────────────
@@ -910,11 +957,17 @@ class WatchPartyImpl implements WatchParty {
     this.closeVideoCall();
     this._video?.destroy?.();
     this._video = null;
+    let loaded: VideoHandle;
     try {
-      this._video = await loadVideoFile(file);
+      loaded = await loadVideoFile(file);
     } catch {
       throw errorInfo('media-error', 'Cannot play this file');
     }
+    if (this._destroyed) {
+      loaded.destroy?.();
+      throw invalidState('instance is no longer usable');
+    }
+    this._video = loaded;
     this._playing = false;
     this.updateMediaState();
     this.emitter.emit('stream', { kind: 'video', stream: this._video.captureStream() });
@@ -926,7 +979,9 @@ class WatchPartyImpl implements WatchParty {
     }
     if (this._role !== 'host') return; // host-only
     if (!this._video) return; // needs a video to burn into
-    this._video.setSubtitles(await parseSubtitles(file));
+    const cues = await parseSubtitles(file);
+    if (this._destroyed || !this._video) return;
+    this._video.setSubtitles(cues);
   }
 
   clearSubtitles(): void {
@@ -979,8 +1034,11 @@ class WatchPartyImpl implements WatchParty {
     if (this._voiceCall) return;
 
     if (this._role === 'host') {
-      // The host is the only initiator; resolve once the call is placed.
+      // Check cheap sync condition before prompting for microphone access.
+      if (!this._conn?.peer) throw errorInfo('not-connected', 'No guest connected');
       const mic = await this.acquireMic();
+      if (this._destroyed) throw invalidState('instance is no longer usable');
+      if (this._voiceCall) return;
       const guestId = this._conn?.peer;
       if (!guestId) throw errorInfo('not-connected', 'No guest connected');
       const call = this._peer!.call(guestId, mic, { metadata: { type: 'voice' } });
@@ -1021,7 +1079,7 @@ class WatchPartyImpl implements WatchParty {
       text: truncateChatText(text),
       ts: Date.now(),
     };
-    this._messages.push(message);
+    this._messages = [...this._messages, message];
     this.emitter.emit('chat', message);
     this._conn?.send(chatStoreToWire(message));
   }
@@ -1034,6 +1092,7 @@ class WatchPartyImpl implements WatchParty {
       throw invalidState('instance is no longer usable');
     }
     if (this._role !== 'host') return; // host-only
+    if (this._quality === quality) return;
     this._quality = quality;
     this.applyBitrate();
   }
@@ -1046,6 +1105,7 @@ class WatchPartyImpl implements WatchParty {
    * overloads; internally one handler covers every event.
    */
   on<K extends EventKey>(event: K, handler: Handler<K>): () => void {
+    if (this._destroyed) return () => {};
     return this.emitter.on(event, handler);
   }
 }

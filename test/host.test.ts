@@ -187,4 +187,16 @@ describe('M2 — host()', () => {
     expect(invite.id).toBe('abc-123');
     expect(party.state).toBe('connecting');
   });
+
+  it('ignores malformed or null JSON in sessionStorage without crashing', async () => {
+    const store = makeSessionStorage();
+    store.setItem('watchparty:host', 'null');
+    vi.stubGlobal('sessionStorage', store);
+    createPeerMock.mockResolvedValue(makePeer('fresh-id', { open: true }));
+
+    const party = createWatchParty();
+    const invite = await party.host();
+    expect(invite.id).toBe('fresh-id');
+    expect(createPeerMock).toHaveBeenCalledWith(undefined, expect.any(Object));
+  });
 });

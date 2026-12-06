@@ -246,10 +246,12 @@ describe('Phase 3 — voice', () => {
     expect(party.remoteMuted).toBe(false);
     expect(events).toEqual([true, false]);
 
-    // Resets to false when the guest disconnects.
+    // Resets to false and emits when the guest disconnects (and deduplicates repeats).
     conn.emit('data', { type: 'ctrl', op: 'mic-muted', value: true, ts: 3 });
+    conn.emit('data', { type: 'ctrl', op: 'mic-muted', value: true, ts: 4 });
     conn.emit('close');
     expect(party.remoteMuted).toBe(false);
+    expect(events).toEqual([true, false, true, false]);
   });
 
   it('guest rejects incoming media calls from non-host peers, before handshake, or with unknown type', async () => {
@@ -282,5 +284,19 @@ describe('Phase 3 — voice', () => {
     const unknownCall = makeCall('host-id', { type: 'unknown' });
     guestPeer.emit('call', unknownCall);
     expect(unknownCall.close).toHaveBeenCalled();
+  });
+
+  it('concurrent enableVoice() calls deduplicate getUserMic() and place only one call', async () => {
+    const { party, hostPeer } = await connectedHost();
+    let resolveMic!: (m: FakeMic) => void;
+    getUserMicMock.mockImplementation(() => new Promise<FakeMic>((r) => { resolveMic = r; }));
+
+    const p1 = party.enableVoice();
+    const p2 = party.enableVoice();
+    resolveMic(makeMic());
+    await Promise.all([p1, p2]);
+
+    expect(getUserMicMock).toHaveBeenCalledTimes(1);
+    expect(hostPeer.call).toHaveBeenCalledTimes(1);
   });
 });

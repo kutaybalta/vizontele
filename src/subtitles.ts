@@ -9,42 +9,37 @@ export interface SubtitleCue {
   text: string;
 }
 
+const BLOCK_SEP_RE = /\r?\n\r?\n/;
+const LINE_SEP_RE = /\r?\n/;
+const TIMESTAMP_RE = /^(?:(\d+):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})(?=\s|$)/;
+
 /** Parse a sidecar subtitle file by extension (.srt default, .vtt supported). */
 export async function parseSubtitles(file: File): Promise<SubtitleCue[]> {
   const text = await file.text();
   return file.name.toLowerCase().endsWith('.vtt') ? parseVtt(text) : parseSrt(text);
 }
 
-/** Parse an `HH:MM:SS,mmm` / `HH:MM:SS.mmm` / `MM:SS.mmm` timestamp to ms. */
+/** Parse an `HH:MM:SS,mmm` / `HH:MM:SS.mmm` / `MM:SS.mmm` timestamp (ignoring trailing VTT settings) to ms. */
 export function parseTimestamp(value: string): number | null {
-  const parts = value.trim().split(':');
-  const last = parts[parts.length - 1];
-  const [secText, msText] = last.split(/[.,]/);
-  const seconds = parseInt(secText, 10);
-  const ms = parseInt(msText, 10);
-  if (Number.isNaN(seconds) || Number.isNaN(ms)) return null;
-
-  let minutes = 0;
-  let hours = 0;
-  if (parts.length === 3) {
-    hours = parseInt(parts[0], 10);
-    minutes = parseInt(parts[1], 10);
-  } else if (parts.length === 2) {
-    minutes = parseInt(parts[0], 10);
-  } else {
-    return null;
-  }
-  if (Number.isNaN(hours) || Number.isNaN(minutes)) return null;
+  const match = TIMESTAMP_RE.exec(value.trim());
+  if (!match) return null;
+  const hours = match[1] ? Number(match[1]) : 0;
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  const ms = Number(match[4].padEnd(3, '0'));
   return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
 }
 
 function parseSrt(text: string): SubtitleCue[] {
   const cues: SubtitleCue[] = [];
-  for (const block of text.split(/\r?\n\r?\n/)) {
-    const lines = block.split(/\r?\n/);
+  for (const block of text.split(BLOCK_SEP_RE)) {
+    const lines = block.split(LINE_SEP_RE);
     const timeIndex = lines.findIndex((line) => line.includes('-->'));
     if (timeIndex === -1) continue;
-    const [start, end] = lines[timeIndex].split('-->').map(parseTimestamp);
+    const timeLine = lines[timeIndex];
+    const arrow = timeLine.indexOf('-->');
+    const start = parseTimestamp(timeLine.slice(0, arrow));
+    const end = parseTimestamp(timeLine.slice(arrow + 3));
     if (start == null || end == null) continue;
     const cueText = lines.slice(timeIndex + 1).join('\n').trim();
     if (cueText) cues.push({ startMs: start, endMs: end, text: cueText });
@@ -54,15 +49,17 @@ function parseSrt(text: string): SubtitleCue[] {
 
 function parseVtt(text: string): SubtitleCue[] {
   const cues: SubtitleCue[] = [];
-  const lines = text.split(/\r?\n/);
+  const lines = text.split(LINE_SEP_RE);
   let i = 0;
   // Skip the WEBVTT header block (everything before the first blank line).
   while (i < lines.length && lines[i].trim() !== '') i++;
 
   for (; i < lines.length; i++) {
     const line = lines[i];
-    if (!line.includes('-->')) continue;
-    const [start, end] = line.split('-->').map(parseTimestamp);
+    const arrow = line.indexOf('-->');
+    if (arrow === -1) continue;
+    const start = parseTimestamp(line.slice(0, arrow));
+    const end = parseTimestamp(line.slice(arrow + 3));
     if (start == null || end == null) continue;
     const textLines: string[] = [];
     i++;

@@ -44,32 +44,65 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
     captureStream?(): MediaStream;
     mozCaptureStream?(): MediaStream;
   };
-  const audioTrack = (elementCapture.captureStream?.() ?? elementCapture.mozCaptureStream?.())?.getAudioTracks()[0];
+  const elementStream = elementCapture.captureStream?.() ?? elementCapture.mozCaptureStream?.();
+  const audioTrack = elementStream?.getAudioTracks()[0];
+  elementStream?.getVideoTracks().forEach((track) => track.stop());
   if (audioTrack) movie.addTrack(audioTrack); // video + audio share the element clock
 
-  let cues: SubtitleCue[] = [];
+  interface PreparedCue {
+    startMs: number;
+    endMs: number;
+    lines: string[];
+  }
+  let cues: PreparedCue[] = [];
+  let cueIndex = 0;
+  let lastTime = -1;
+  let dirty = true;
   let rafId = 0;
   let stopped = false;
+
+  element.onseeked = () => {
+    dirty = true;
+    cueIndex = 0;
+  };
+
+  const findCue = (t: number): PreparedCue | undefined => {
+    if (cues.length === 0) return undefined;
+    if (cueIndex > 0 && t < cues[cueIndex].startMs) cueIndex = 0;
+    while (cueIndex < cues.length && cues[cueIndex].endMs < t) cueIndex++;
+    const cue = cues[cueIndex];
+    return cue && cue.startMs <= t ? cue : undefined;
+  };
+
   const draw = () => {
     if (stopped) return;
     const w = element.videoWidth;
     const h = element.videoHeight;
-    if (w && h) {
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-      ctx.drawImage(element, 0, 0, w, h);
-      const cue = activeCue(cues, element.currentTime * 1000);
-      if (cue) {
-        ctx.font = '24px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = 'black';
-        ctx.fillStyle = 'white';
-        const y = h - 40;
-        ctx.strokeText(cue.text, w / 2, y);
-        ctx.fillText(cue.text, w / 2, y);
+    if (w && h && element.readyState >= 2) {
+      const t = element.currentTime;
+      if (dirty || t !== lastTime) {
+        lastTime = t;
+        dirty = false;
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          ctx.font = '24px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'black';
+          ctx.fillStyle = 'white';
+        }
+        ctx.drawImage(element, 0, 0, w, h);
+        const cue = findCue(t * 1000);
+        if (cue) {
+          const lineHeight = 30;
+          const baseY = h - 40 - (cue.lines.length - 1) * lineHeight;
+          for (let i = 0; i < cue.lines.length; i++) {
+            const y = baseY + i * lineHeight;
+            ctx.strokeText(cue.lines[i], w / 2, y);
+            ctx.fillText(cue.lines[i], w / 2, y);
+          }
+        }
       }
     }
     rafId = requestAnimationFrame(draw);
@@ -81,21 +114,30 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
     durationMs: element.duration * 1000,
     captureStream: () => movie,
     setSubtitles(next) {
-      cues = next;
+      cues = next
+        .map((c) => ({ startMs: c.startMs, endMs: c.endMs, lines: c.text.split('\n') }))
+        .sort((a, b) => a.startMs - b.startMs);
+      cueIndex = 0;
+      dirty = true;
     },
     clearSubtitles() {
       cues = [];
+      cueIndex = 0;
+      dirty = true;
     },
     destroy() {
       stopped = true;
       cancelAnimationFrame(rafId);
       element.pause();
+      element.onloadedmetadata = null;
+      element.onerror = null;
+      element.onseeked = null;
+      element.removeAttribute('src');
+      element.load();
+      canvas.width = 0;
+      canvas.height = 0;
       movie.getTracks().forEach((track) => track.stop());
       URL.revokeObjectURL(url);
     },
   };
-}
-
-function activeCue(cues: SubtitleCue[], t: number): SubtitleCue | undefined {
-  return cues.find((cue) => cue.startMs <= t && t <= cue.endMs);
 }

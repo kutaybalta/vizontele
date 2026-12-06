@@ -88,4 +88,14 @@ describe('M1 — instance skeleton', () => {
     await expect(party.loadVideo({} as File)).rejects.toMatchObject({ code: 'invalid-state' });
     await expect(party.loadSubtitles({} as File)).rejects.toMatchObject({ code: 'invalid-state' });
   });
+
+  it('destroy() stays idempotent and clears listeners even if a state listener throws', () => {
+    const party = createWatchParty();
+    party.on('state', () => {
+      throw new Error('listener boom');
+    });
+    expect(() => party.destroy()).toThrow('listener boom');
+    expect(party.state).toBe('ended');
+    expect(() => party.destroy()).not.toThrow(); // already destroyed & listeners removed
+  });
 });
