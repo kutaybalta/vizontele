@@ -151,12 +151,16 @@ async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePee
 }
 
 describe('Phase 4 — movie streaming', () => {
-  it('loadVideo() loads a file and exposes duration', async () => {
+  it('loadVideo() loads a file, exposes duration, and emits local video stream', async () => {
     const { party } = await connectedHost();
-    loadVideoFileMock.mockResolvedValue(makeVideoHandle());
+    const video = makeVideoHandle();
+    loadVideoFileMock.mockResolvedValue(video);
+    const streams: unknown[] = [];
+    party.on('stream', (s) => streams.push(s));
     await party.loadVideo({} as File);
     expect(party.duration).toBe(10000);
     expect(party.currentTime).toBe(0);
+    expect(streams).toEqual([{ kind: 'video', stream: video._stream }]);
   });
 
   it('loadVideo() rejects media-error when the file is unplayable', async () => {

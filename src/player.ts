@@ -40,8 +40,11 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
   const ctx = canvas.getContext('2d')!;
   const capture = canvas as unknown as { captureStream(fps: number): MediaStream };
   const movie = capture.captureStream(30);
-  const elementCapture = element as unknown as { captureStream(): MediaStream };
-  const audioTrack = elementCapture.captureStream().getAudioTracks()[0];
+  const elementCapture = element as unknown as {
+    captureStream?(): MediaStream;
+    mozCaptureStream?(): MediaStream;
+  };
+  const audioTrack = (elementCapture.captureStream?.() ?? elementCapture.mozCaptureStream?.())?.getAudioTracks()[0];
   if (audioTrack) movie.addTrack(audioTrack); // video + audio share the element clock
 
   let cues: SubtitleCue[] = [];

@@ -879,6 +879,7 @@ class WatchPartyImpl implements WatchParty {
     }
     this._playing = false;
     this.updateMediaState();
+    this.emitter.emit('stream', { kind: 'video', stream: this._video.captureStream() });
   }
 
   async loadSubtitles(file: File): Promise<void> {
