@@ -36,12 +36,9 @@ export interface ChatWireMessage {
   ts: number;
 }
 
-export interface CtrlMessage {
-  type: 'ctrl';
-  op: 'mic-muted';
-  value: boolean;
-  ts: number;
-}
+export type CtrlMessage =
+  | { type: 'ctrl'; op: 'mic-muted'; value: boolean; ts: number }
+  | { type: 'ctrl'; op: 'video-stopped'; ts: number };
 
 export type WireMessage =
   | HelloMessage
@@ -113,11 +110,23 @@ export function chatStoreToWire(msg: ChatMessage): ChatWireMessage {
 }
 
 /** Build a `ctrl` mic-muted wire message. */
-export function makeCtrlMicMuted(value: boolean): CtrlMessage {
+export function makeCtrlMicMuted(value: boolean): Extract<CtrlMessage, { op: 'mic-muted' }> {
   return { type: 'ctrl', op: 'mic-muted', value, ts: Date.now() };
 }
 
-export function isCtrlMicMuted(msg: unknown): msg is CtrlMessage {
+export function isCtrlMicMuted(msg: unknown): msg is Extract<CtrlMessage, { op: 'mic-muted' }> {
   const m = msg as Record<string, unknown> | null;
   return !!m && m.type === 'ctrl' && m.op === 'mic-muted' && typeof m.value === 'boolean';
+}
+
+/** Build a `ctrl` video-stopped wire message (PeerJS call.close() does not notify the remote peer). */
+export function makeCtrlVideoStopped(): Extract<CtrlMessage, { op: 'video-stopped' }> {
+  return { type: 'ctrl', op: 'video-stopped', ts: Date.now() };
+}
+
+export function isCtrlVideoStopped(
+  msg: unknown,
+): msg is Extract<CtrlMessage, { op: 'video-stopped' }> {
+  const m = msg as Record<string, unknown> | null;
+  return !!m && m.type === 'ctrl' && m.op === 'video-stopped';
 }

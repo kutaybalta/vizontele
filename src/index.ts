@@ -18,17 +18,19 @@ import {
   chatStoreToWire,
   chatWireToStore,
   isCtrlMicMuted,
+  isCtrlVideoStopped,
   isGuestHello,
   isHelloError,
   isHostHello,
   makeCtrlMicMuted,
+  makeCtrlVideoStopped,
   makeGuestHello,
   makeHelloError,
   makeHostHello,
 } from './protocol.js';
 import { generateSecret, makeInvite, normalizeSecret, parseJoinInvite } from './signaling.js';
 import { clearHostRecord, readHostRecord, writeHostRecord } from './storage.js';
-import { emptyStream, loadVideoFile } from './player.js';
+import { emptyStream, isMediaStream, loadVideoFile, wrapMediaStream } from './player.js';
 import type { VideoHandle } from './player.js';
 import { parseSubtitles } from './subtitles.js';
 import { getUserMic } from './voice.js';
@@ -245,6 +247,7 @@ class WatchPartyImpl implements WatchParty {
   private _micPromise: Promise<MediaStream> | null = null;
   private _video: VideoHandle | null = null;
   private _videoCall: MediaConnectionInstance | null = null;
+  private _loadSeq = 0;
   private _playing = false;
   private _remoteMuted = false;
   private _quality: Quality;
@@ -287,7 +290,7 @@ class WatchPartyImpl implements WatchParty {
   }
 
   get currentTime(): number {
-    return this._video ? this._video.element.currentTime * 1000 : 0;
+    return this._video?.element ? this._video.element.currentTime * 1000 : 0;
   }
 
   /**
@@ -668,6 +671,14 @@ class WatchPartyImpl implements WatchParty {
       this.setRemoteMuted(raw.value);
       return;
     }
+    if (isCtrlVideoStopped(raw)) {
+      if (this._role === 'guest' && !this._destroyed && this._videoCall) {
+        this.closeVideoCall();
+        this.updateMediaState();
+        this.emitter.emit('stream', { kind: 'video', stream: null });
+      }
+      return;
+    }
     const chat = chatWireToStore(raw);
     if (chat) {
       chat.from = this._role === 'host' ? 'guest' : 'host'; // bind to remote peer's role
@@ -772,12 +783,9 @@ class WatchPartyImpl implements WatchParty {
       });
   }
 
-  /** Guest side: answer a receive-only video call (no local stream). */
+  /** Guest side: answer a receive-only video call, replacing any stale call from the host. */
   private handleIncomingVideo(call: MediaConnectionInstance): void {
-    if (this._videoCall) {
-      call.close(); // at most one active video call
-      return;
-    }
+    this.closeVideoCall();
     this._videoCall = call;
     this.attachVideoCall(call);
     call.answer(emptyStream());
@@ -791,7 +799,12 @@ class WatchPartyImpl implements WatchParty {
       this.applyBitrate();
     });
     call.on('close', () => {
-      if (this._videoCall === call) this._videoCall = null;
+      if (this._videoCall !== call) return;
+      this._videoCall = null;
+      if (this._role === 'guest' && !this._destroyed) {
+        this.updateMediaState();
+        this.emitter.emit('stream', { kind: 'video', stream: null });
+      }
     });
   }
 
@@ -831,28 +844,55 @@ class WatchPartyImpl implements WatchParty {
     });
   }
 
-  private closeVideoCall(): void {
-    this._videoCall?.close();
+  private closeVideoCall(notifyGuest = false): void {
+    const call = this._videoCall;
     this._videoCall = null;
+    call?.close();
+    if (notifyGuest && call && this._role === 'host' && this._conn && this._conn.open !== false) {
+      this._conn.send(makeCtrlVideoStopped());
+    }
   }
 
-  /** Close all media and pause the movie (data loss / destroy). */
-  private closeMedia(): void {
-    this._voiceCall?.close();
-    this._voiceCall = null;
-    this._videoCall?.close();
-    this._videoCall = null;
+  /** Stop and clear the active host video/screen source, notifying local UI and guest. */
+  private clearVideo(): void {
+    this._loadSeq++;
+    const hadVideo = this._video !== null || this._videoCall !== null;
+    this.closeVideoCall(true);
+    this._video?.destroy?.();
+    this._video = null;
     this._playing = false;
+    this.updateMediaState();
+    if (hadVideo) this.emitter.emit('stream', { kind: 'video', stream: null });
+  }
+
+  /** Close all media and pause file playback (data loss / destroy). */
+  private closeMedia(): void {
+    const voice = this._voiceCall;
+    this._voiceCall = null;
+    voice?.close();
+    const hadGuestVideo = this._role === 'guest' && this._videoCall !== null;
+    this.closeVideoCall();
+    if (this._video?.element) {
+      this._playing = false;
+      this._video.element.pause();
+    } else if (!this._video) {
+      this._playing = false;
+    }
     this.setRemoteMuted(false);
-    this._video?.element.pause();
+    if (hadGuestVideo && !this._destroyed) {
+      this.emitter.emit('stream', { kind: 'video', stream: null });
+    }
   }
 
   /** Recompute state after a media change (connected / live / connecting). */
   private updateMediaState(): void {
     if (this._state === 'failed' || this._state === 'ended') return;
     if (this._voiceCall || this._videoCall) this.setState('live');
-    else if (this._guestAdmitted) this.setState('connected');
-    else this.setState('connecting');
+    else if (this._guestAdmitted || (this._role === 'guest' && this._state === 'live')) {
+      this.setState('connected');
+    } else if (this._role === 'host') {
+      this.setState('connecting');
+    }
   }
 
   /** Guest side: a dropped data connection starts the re-dial retry loop. */
@@ -949,28 +989,54 @@ class WatchPartyImpl implements WatchParty {
   // ── media (host-only) ────────────────────────────────────────────────────
   // Implemented in Phases 4–5.
 
-  async loadVideo(file: File): Promise<void> {
+  async loadVideo(source: File | MediaStream | null): Promise<void> {
     if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
       throw invalidState('instance is no longer usable');
     }
     if (this._role !== 'host') return; // host-only: no-op for a guest
-    this.closeVideoCall();
+    if (source === null) {
+      this.clearVideo();
+      return;
+    }
+    const seq = ++this._loadSeq;
+    const isLive = isMediaStream(source);
+    const hadVideo = this._video !== null || this._videoCall !== null;
+    const hadVideoCall = this._videoCall !== null;
+    // Notify guest immediately when switching to a paused file (no replacement call yet).
+    this.closeVideoCall(!isLive);
     this._video?.destroy?.();
     this._video = null;
+    this._playing = false;
     let loaded: VideoHandle;
     try {
-      loaded = await loadVideoFile(file);
+      loaded = isLive
+        ? wrapMediaStream(source, () => {
+            if (!this._destroyed && this._video === loaded) this.clearVideo();
+          })
+        : await loadVideoFile(source);
     } catch {
-      throw errorInfo('media-error', 'Cannot play this file');
+      if (seq === this._loadSeq && !this._destroyed) {
+        if (isLive && hadVideoCall && this._conn && this._conn.open !== false) {
+          this._conn.send(makeCtrlVideoStopped());
+        }
+        this.updateMediaState();
+        if (hadVideo) this.emitter.emit('stream', { kind: 'video', stream: null });
+      }
+      throw errorInfo('media-error', isLive ? 'Stream has no active tracks' : 'Cannot play this file');
     }
     if (this._destroyed) {
       loaded.destroy?.();
       throw invalidState('instance is no longer usable');
     }
+    if (seq !== this._loadSeq) {
+      loaded.destroy?.();
+      return;
+    }
     this._video = loaded;
-    this._playing = false;
+    this._playing = isLive;
     this.updateMediaState();
     this.emitter.emit('stream', { kind: 'video', stream: this._video.captureStream() });
+    if (isLive) this.createVideoCall();
   }
 
   async loadSubtitles(file: File): Promise<void> {
@@ -999,7 +1065,7 @@ class WatchPartyImpl implements WatchParty {
     if (this._role !== 'host') return; // host-only
     if (!this._video) return; // nothing loaded
     this._playing = true;
-    Promise.resolve(this._video.element.play()).catch(() => {});
+    if (this._video.element) Promise.resolve(this._video.element.play()).catch(() => {});
     this.createVideoCall();
   }
 
@@ -1008,8 +1074,9 @@ class WatchPartyImpl implements WatchParty {
       throw invalidState('instance is no longer usable');
     }
     if (this._role !== 'host') return;
+    if (!this._video?.element) return; // live streams cannot be paused
     this._playing = false;
-    this._video?.element.pause();
+    this._video.element.pause();
   }
 
   seek(ms: number): void {
@@ -1017,7 +1084,7 @@ class WatchPartyImpl implements WatchParty {
       throw invalidState('instance is no longer usable');
     }
     if (this._role !== 'host') return;
-    if (this._video) this._video.element.currentTime = ms / 1000;
+    if (this._video?.element) this._video.element.currentTime = ms / 1000;
   }
 
   // ── voice ────────────────────────────────────────────────────────────────

@@ -4,7 +4,10 @@ import type { Mock } from 'vitest';
 import type { WatchParty, WatchPartyOptions } from '../src/types.js';
 
 vi.mock('../src/peer.js', () => ({ createPeer: vi.fn() }));
-vi.mock('../src/player.js', () => ({ loadVideoFile: vi.fn(), emptyStream: vi.fn(() => ({})) }));
+vi.mock('../src/player.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/player.js')>();
+  return { ...actual, loadVideoFile: vi.fn(), emptyStream: vi.fn(() => ({})) };
+});
 
 const SECRET = 'ab'.repeat(16);
 
@@ -136,7 +139,7 @@ async function connectedHost(): Promise<{ party: WatchParty; conn: FakeConn; hos
   return { party, conn, hostPeer, invite };
 }
 
-async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePeer }> {
+async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePeer; conn: FakeConn }> {
   const conn = makeConn('host-id');
   const guestPeer = makePeer('guest-id');
   guestPeer.connect.mockReturnValue(conn);
@@ -147,7 +150,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePee
   conn.emit('open');
   conn.emit('data', { type: 'hello', role: 'host', version: 1 });
   await pending;
-  return { party, guestPeer };
+  return { party, guestPeer, conn };
 }
 
 describe('Phase 4 — movie streaming', () => {
@@ -287,5 +290,172 @@ describe('Phase 4 — movie streaming', () => {
 
   it('setQuality() is a no-op for a guest', () => {
     createWatchParty().setQuality('low'); // idle instance: no-op, no throw
+  });
+});
+
+function makeFakeMediaStream(readyState: 'live' | 'ended' = 'live') {
+  const listeners: Record<string, Array<() => void>> = {};
+  const track = {
+    kind: 'video',
+    readyState,
+    stop: vi.fn(() => {
+      track.readyState = 'ended';
+    }),
+    addEventListener(event: string, cb: () => void) {
+      (listeners[event] ??= []).push(cb);
+    },
+    removeEventListener(event: string, cb: () => void) {
+      listeners[event] = (listeners[event] ?? []).filter((fn) => fn !== cb);
+    },
+    fireEnded() {
+      track.readyState = 'ended';
+      [...(listeners.ended ?? [])].forEach((fn) => fn());
+    },
+  };
+  const stream = {
+    getTracks: () => [track],
+    getVideoTracks: () => [track],
+  } as unknown as MediaStream;
+  return { stream, track };
+}
+
+describe('Screen share / live MediaStream', () => {
+  it('loadVideo(MediaStream) starts live immediately and dials connected guest', async () => {
+    const { party, hostPeer } = await connectedHost();
+    const call = makeCall('video');
+    hostPeer.call.mockReturnValue(call);
+    const { stream } = makeFakeMediaStream();
+
+    const streams: unknown[] = [];
+    party.on('stream', (s) => streams.push(s));
+    await party.loadVideo(stream);
+
+    expect(Number.isNaN(party.duration)).toBe(true);
+    expect(party.currentTime).toBe(0);
+    expect(party.state).toBe('live');
+    expect(streams).toEqual([{ kind: 'video', stream }]);
+    expect(hostPeer.call).toHaveBeenCalledWith('guest-id', stream, { metadata: { type: 'video' } });
+    // pause/seek on live stream are safe no-ops
+    party.pause();
+    party.seek(5000);
+    expect(party.state).toBe('live');
+  });
+
+  it('loadVideo(null) stops tracks, closes call, notifies guest, and emits stream: null', async () => {
+    const { party, hostPeer, conn } = await connectedHost();
+    const call = makeCall('video');
+    hostPeer.call.mockReturnValue(call);
+    const { stream, track } = makeFakeMediaStream();
+    await party.loadVideo(stream);
+
+    const streams: unknown[] = [];
+    party.on('stream', (s) => streams.push(s));
+    await party.loadVideo(null);
+
+    expect(track.stop).toHaveBeenCalled();
+    expect(call.close).toHaveBeenCalled();
+    expect(conn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'ctrl', op: 'video-stopped' }));
+    expect(party.state).toBe('connected');
+    expect(streams).toEqual([{ kind: 'video', stream: null }]);
+  });
+
+  it('native track ended (browser "Stop sharing") cleans up and emits stream: null', async () => {
+    const { party, hostPeer } = await connectedHost();
+    const call = makeCall('video');
+    hostPeer.call.mockReturnValue(call);
+    const { stream, track } = makeFakeMediaStream();
+    await party.loadVideo(stream);
+
+    const streams: unknown[] = [];
+    party.on('stream', (s) => streams.push(s));
+    track.fireEnded();
+
+    expect(call.close).toHaveBeenCalled();
+    expect(party.state).toBe('connected');
+    expect(streams).toEqual([{ kind: 'video', stream: null }]);
+  });
+
+  it('rejects empty or already-ended MediaStream with media-error', async () => {
+    const { party } = await connectedHost();
+    const { stream } = makeFakeMediaStream('ended');
+    await expect(party.loadVideo(stream)).rejects.toMatchObject({ code: 'media-error' });
+  });
+
+  it('dials a guest who joins after loadVideo(MediaStream) and resumes after guest reconnect', async () => {
+    const hostPeer = makePeer('host-id');
+    createPeerMock.mockResolvedValue(hostPeer);
+    const party = createWatchParty();
+    await party.host();
+    const { stream } = makeFakeMediaStream();
+    await party.loadVideo(stream);
+    expect(hostPeer.call).not.toHaveBeenCalled();
+
+    const conn1 = makeConn('guest-id');
+    hostPeer.emit('connection', conn1);
+    conn1.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 1 });
+    expect(hostPeer.call).toHaveBeenCalledTimes(1);
+
+    conn1.emit('close');
+    const conn2 = makeConn('guest-id');
+    hostPeer.emit('connection', conn2);
+    conn2.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 1 });
+    expect(hostPeer.call).toHaveBeenCalledTimes(2);
+  });
+
+  it('guest emits stream: null and returns to connected on video-stopped ctrl or call close', async () => {
+    const { party, guestPeer, conn } = await connectedGuest();
+    const call = makeCall('video');
+    guestPeer.emit('call', call);
+    await flush();
+    call.emit('stream', {});
+    expect(party.state).toBe('live');
+
+    const streams: unknown[] = [];
+    party.on('stream', (s) => streams.push(s));
+    conn.emit('data', { type: 'ctrl', op: 'video-stopped', ts: Date.now() });
+
+    expect(call.close).toHaveBeenCalled();
+    expect(party.state).toBe('connected');
+    expect(streams).toEqual([{ kind: 'video', stream: null }]);
+  });
+
+  it('guest replaces stale video call when host switches sources', async () => {
+    const { party, guestPeer } = await connectedGuest();
+    const call1 = makeCall('video');
+    guestPeer.emit('call', call1);
+    await flush();
+    call1.emit('stream', { id: 'first' });
+
+    const streams: unknown[] = [];
+    party.on('stream', (s) => streams.push(s));
+    const call2 = makeCall('video');
+    guestPeer.emit('call', call2);
+    await flush();
+    call2.emit('stream', { id: 'second' });
+
+    expect(call1.close).toHaveBeenCalled();
+    expect(call2.answer).toHaveBeenCalled();
+    expect(streams).toEqual([{ kind: 'video', stream: { id: 'second' } }]);
+  });
+
+  it('ignores a slow loadVideo(file) that resolves after a newer loadVideo(stream)', async () => {
+    const { party, hostPeer } = await connectedHost();
+    let resolveFile!: (v: ReturnType<typeof makeVideoHandle>) => void;
+    loadVideoFileMock.mockImplementation(
+      () => new Promise((resolve) => { resolveFile = resolve; }),
+    );
+    const slowFile = makeVideoHandle();
+    const destroySlow = vi.fn();
+    (slowFile as { destroy?: () => void }).destroy = destroySlow;
+
+    const pendingFile = party.loadVideo({} as File);
+    const { stream } = makeFakeMediaStream();
+    await party.loadVideo(stream);
+    resolveFile(slowFile);
+    await pendingFile;
+
+    expect(destroySlow).toHaveBeenCalled();
+    expect(hostPeer.call).toHaveBeenCalledWith('guest-id', stream, { metadata: { type: 'video' } });
+    expect(Number.isNaN(party.duration)).toBe(true);
   });
 });

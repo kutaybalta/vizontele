@@ -6,12 +6,50 @@
 import type { SubtitleCue } from './subtitles.js';
 
 export interface VideoHandle {
-  readonly element: HTMLVideoElement;
+  readonly element?: HTMLVideoElement;
   readonly durationMs: number;
   captureStream(): MediaStream;
   setSubtitles(cues: SubtitleCue[]): void;
   clearSubtitles(): void;
   destroy?(): void;
+}
+
+/** Duck-typed MediaStream check so unit tests in Node need no DOM global. */
+export function isMediaStream(source: unknown): source is MediaStream {
+  if (typeof MediaStream !== 'undefined' && source instanceof MediaStream) return true;
+  return (
+    typeof source === 'object' &&
+    source !== null &&
+    typeof (source as MediaStream).getTracks === 'function'
+  );
+}
+
+/** Wrap a live MediaStream (e.g. from getDisplayMedia) as a VideoHandle. */
+export function wrapMediaStream(stream: MediaStream, onEnded: () => void): VideoHandle {
+  const liveTracks = stream.getTracks().filter((t) => t.readyState !== 'ended');
+  if (liveTracks.length === 0) {
+    throw new Error('empty-stream');
+  }
+  const primary = liveTracks.find((t) => t.kind === 'video') ?? liveTracks[0];
+  let stopped = false;
+  const handleEnded = () => {
+    if (stopped) return;
+    stopped = true;
+    onEnded();
+  };
+  primary.addEventListener?.('ended', handleEnded, { once: true });
+
+  return {
+    durationMs: NaN,
+    captureStream: () => stream,
+    setSubtitles() {},
+    clearSubtitles() {},
+    destroy() {
+      stopped = true;
+      primary.removeEventListener?.('ended', handleEnded);
+      stream.getTracks().forEach((track) => track.stop());
+    },
+  };
 }
 
 /** An empty stream the guest answers a receive-only video call with. */

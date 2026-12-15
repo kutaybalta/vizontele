@@ -40,10 +40,9 @@ export interface ErrorInfo {
   recoverable: boolean;
 }
 
-export interface StreamInfo {
-  kind: 'video' | 'voice';
-  stream: MediaStream;
-}
+export type StreamInfo =
+  | { kind: 'video'; stream: MediaStream | null }
+  | { kind: 'voice'; stream: MediaStream };
 
 export interface Invite {
   /** PeerJS ID: starts/ends alphanumeric; `-`/`_` allowed inside. */
@@ -113,7 +112,7 @@ export interface WatchParty {
   readonly remoteMuted: boolean;
 
   // media (host-only)
-  loadVideo(file: File): Promise<void>;
+  loadVideo(source: File | MediaStream | null): Promise<void>;
   loadSubtitles(file: File): Promise<void>;
   clearSubtitles(): void;
   play(): void;
