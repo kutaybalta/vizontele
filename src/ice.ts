@@ -54,7 +54,11 @@ function probeStunServer(
       conn.onicecandidate = (e) => {
         if (!e.candidate || e.candidate.candidate === '') {
           done(false);
-        } else if (e.candidate.type === 'srflx' || e.candidate.candidate.includes(' typ srflx')) {
+        } else if (
+          e.candidate.type === 'srflx' ||
+          (typeof e.candidate.candidate === 'string' &&
+            e.candidate.candidate.includes(' typ srflx'))
+        ) {
           done(true);
         }
       };

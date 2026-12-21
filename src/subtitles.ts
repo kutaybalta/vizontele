@@ -12,6 +12,7 @@ export interface SubtitleCue {
 const BLOCK_SEP_RE = /\r?\n\r?\n/;
 const LINE_SEP_RE = /\r?\n/;
 const TIMESTAMP_RE = /^(?:(\d+):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})(?=\s|$)/;
+const VTT_NOTE_RE = /^NOTE(?:\s|$)/;
 
 /** Parse a sidecar subtitle file by extension (.srt default, .vtt supported). */
 export async function parseSubtitles(file: File): Promise<SubtitleCue[]> {
@@ -26,8 +27,10 @@ export function parseTimestamp(value: string): number | null {
   const hours = match[1] ? Number(match[1]) : 0;
   const minutes = Number(match[2]);
   const seconds = Number(match[3]);
+  if (seconds >= 60 || (match[1] !== undefined && minutes >= 60)) return null;
   const ms = Number(match[4].padEnd(3, '0'));
-  return ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
+  const total = ((hours * 60 + minutes) * 60 + seconds) * 1000 + ms;
+  return Number.isFinite(total) ? total : null;
 }
 
 function parseSrt(text: string): SubtitleCue[] {
@@ -40,7 +43,7 @@ function parseSrt(text: string): SubtitleCue[] {
     const arrow = timeLine.indexOf('-->');
     const start = parseTimestamp(timeLine.slice(0, arrow));
     const end = parseTimestamp(timeLine.slice(arrow + 3));
-    if (start == null || end == null) continue;
+    if (start == null || end == null || end < start) continue;
     const cueText = lines.slice(timeIndex + 1).join('\n').trim();
     if (cueText) cues.push({ startMs: start, endMs: end, text: cueText });
   }
@@ -56,11 +59,15 @@ function parseVtt(text: string): SubtitleCue[] {
 
   for (; i < lines.length; i++) {
     const line = lines[i];
+    if (VTT_NOTE_RE.test(line.trim())) {
+      while (i < lines.length && lines[i].trim() !== '') i++;
+      continue;
+    }
     const arrow = line.indexOf('-->');
     if (arrow === -1) continue;
     const start = parseTimestamp(line.slice(0, arrow));
     const end = parseTimestamp(line.slice(arrow + 3));
-    if (start == null || end == null) continue;
+    if (start == null || end == null || end < start) continue;
     const textLines: string[] = [];
     i++;
     while (i < lines.length && lines[i].trim() !== '') {

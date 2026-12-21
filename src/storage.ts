@@ -4,6 +4,8 @@
  * in-memory storage when sessionStorage is unavailable or throws.
  */
 
+import { isIdShape, isSecretShape, normalizeSecret } from './signaling.js';
+
 export const HOST_STORAGE_KEY = 'watchparty:host';
 export const HOST_STORAGE_VERSION = 1;
 
@@ -43,9 +45,11 @@ export function readHostRecord(): HostRecord | null {
         typeof parsed === 'object' &&
         parsed.v === HOST_STORAGE_VERSION &&
         typeof parsed.id === 'string' &&
-        typeof parsed.secret === 'string'
+        typeof parsed.secret === 'string' &&
+        isIdShape(parsed.id) &&
+        isSecretShape(parsed.secret)
       ) {
-        return { v: 1, id: parsed.id, secret: parsed.secret };
+        return { v: 1, id: parsed.id, secret: normalizeSecret(parsed.secret) };
       }
     } catch {
       // malformed JSON in working storage → ignore rather than returning stale memoryRecord

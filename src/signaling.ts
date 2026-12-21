@@ -59,6 +59,7 @@ export function parseInviteString(input: string): ParsedInvite | null {
 /** Validate and normalize any `JoinInvite` form into `{ id, secret }`. */
 export function parseJoinInvite(input: JoinInvite): ParsedInvite | null {
   if (typeof input === 'string') return parseInviteString(input);
+  if (!input || typeof input !== 'object') return null;
   if (typeof input.id !== 'string' || typeof input.secret !== 'string') return null;
   if (!isIdShape(input.id) || !isSecretShape(input.secret)) return null;
   return { id: input.id, secret: normalizeSecret(input.secret) };

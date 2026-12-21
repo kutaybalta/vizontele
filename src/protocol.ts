@@ -68,13 +68,13 @@ export function isGuestHello(msg: unknown): msg is GuestHelloMessage {
     m.type === 'hello' &&
     m.role === 'guest' &&
     typeof m.secret === 'string' &&
-    typeof m.version === 'number'
+    Number.isInteger(m.version)
   );
 }
 
 export function isHostHello(msg: unknown): msg is HostHelloMessage {
   const m = msg as Record<string, unknown> | null;
-  return !!m && m.type === 'hello' && m.role === 'host' && typeof m.version === 'number';
+  return !!m && m.type === 'hello' && m.role === 'host' && Number.isInteger(m.version);
 }
 
 export function isHelloError(msg: unknown): msg is HelloErrorMessage {
@@ -94,9 +94,11 @@ export function chatWireToStore(msg: unknown): ChatMessage | null {
   if (
     m?.type !== 'chat' ||
     typeof m.id !== 'string' ||
+    m.id.length === 0 ||
     (m.from !== 'host' && m.from !== 'guest') ||
     typeof m.text !== 'string' ||
-    typeof m.ts !== 'number'
+    typeof m.ts !== 'number' ||
+    !Number.isFinite(m.ts)
   ) {
     return null;
   }

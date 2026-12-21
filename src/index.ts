@@ -73,6 +73,9 @@ export { DEFAULT_ICE_SERVERS, PROTOCOL_VERSION };
  */
 function validateOptions(options: WatchPartyOptions | undefined): void {
   if (options === undefined) return;
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('options must be an object');
+  }
 
   // v1 supports exactly one guest; any other value is a programmer error.
   if (options.maxGuests !== undefined && options.maxGuests !== 1) {
@@ -105,8 +108,10 @@ function validateOptions(options: WatchPartyOptions | undefined): void {
       }
       const { urls } = server;
       const urlsValid =
-        typeof urls === 'string' ||
-        (Array.isArray(urls) && urls.every((entry) => typeof entry === 'string'));
+        (typeof urls === 'string' && urls.length > 0) ||
+        (Array.isArray(urls) &&
+          urls.length > 0 &&
+          urls.every((entry) => typeof entry === 'string' && entry.length > 0));
       if (!urlsValid) {
         throw new TypeError('each iceServers entry must define `urls` as a string or string[]');
       }
