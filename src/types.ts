@@ -76,9 +76,9 @@ export type Message = ChatMessage | SystemMessage;
 
 export interface WatchPartyOptions {
   /**
-   * ICE servers. Replaces the built-in Google STUN default. Fixed at
-   * construction; mint TURN before calling createWatchParty. Empty array = no
-   * ICE servers; malformed input throws TypeError.
+   * ICE servers. Replaces `DEFAULT_ICE_SERVERS` (spread `DEFAULT_ICE_SERVERS`
+   * to keep built-in fallbacks). STUN entries are probed in parallel before
+   * peering. Empty array = no ICE servers; malformed input throws TypeError.
    */
   iceServers?: RTCIceServer[];
   /**

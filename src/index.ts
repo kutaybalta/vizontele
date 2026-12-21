@@ -62,7 +62,7 @@ export type {
   WatchParty,
   WatchPartyOptions,
 } from './types.js';
-export { PROTOCOL_VERSION };
+export { DEFAULT_ICE_SERVERS, PROTOCOL_VERSION };
 
 // ── Options validation (programmer errors, thrown synchronously) ────────────
 
@@ -394,7 +394,7 @@ class WatchPartyImpl implements WatchParty {
           attempt < RESUME_RETRY_DELAYS_MS.length
         ) {
           await delay(RESUME_RETRY_DELAYS_MS[attempt]);
-          if (this._destroyed) return this._invite!;
+          if (this._destroyed) throw invalidState('destroyed');
           continue;
         }
         lastError = mapHostPeerError(type);
@@ -539,7 +539,8 @@ class WatchPartyImpl implements WatchParty {
 
   /** One dial + handshake: send guest `hello`, wait for the host reply. */
   private guestAttempt(parsed: { id: string; secret: string }): Promise<void> {
-    const peer = this._peer!;
+    const peer = this._peer;
+    if (!peer) return Promise.reject(invalidState('peer not ready'));
     const conn = peer.connect(parsed.id, { serialization: 'json' });
     this._conn = conn;
 
@@ -707,7 +708,9 @@ class WatchPartyImpl implements WatchParty {
       this._micPromise = getUserMic()
         .then((stream) => {
           if (this._destroyed) {
-            stream.getTracks().forEach((t) => t.stop());
+            stream.getTracks().forEach((t) => {
+              t.stop();
+            });
             throw invalidState('instance is no longer usable');
           }
           this._micStream = stream;
@@ -829,9 +832,10 @@ class WatchPartyImpl implements WatchParty {
   /** Host side: create the single video call when playing and a guest is connected. */
   private createVideoCall(): void {
     if (this._videoCall || !this._video || !this._playing) return;
+    const peer = this._peer;
     const guestId = this._conn?.peer;
-    if (!guestId) return;
-    const call = this._peer!.call(guestId, this._video.captureStream(), {
+    if (!peer || !guestId) return;
+    const call = peer.call(guestId, this._video.captureStream(), {
       metadata: { type: 'video' },
     });
     this._videoCall = call;
@@ -962,7 +966,9 @@ class WatchPartyImpl implements WatchParty {
     this._peer = null;
     this._conn?.close();
     this._conn = null;
-    this._pendingConns.forEach((c) => c.close());
+    this._pendingConns.forEach((c) => {
+      c.close();
+    });
     this._pendingConns.clear();
     this._voiceCall?.close();
     this._voiceCall = null;
@@ -970,7 +976,9 @@ class WatchPartyImpl implements WatchParty {
     this._videoCall = null;
     this._video?.destroy?.();
     this._video = null;
-    this._micStream?.getTracks().forEach((track) => track.stop());
+    this._micStream?.getTracks().forEach((track) => {
+      track.stop();
+    });
     this._micStream = null;
     if (this._role === 'host') {
       clearHostRecord(); // destroy() is the only thing that clears the record
@@ -1106,9 +1114,10 @@ class WatchPartyImpl implements WatchParty {
       const mic = await this.acquireMic();
       if (this._destroyed) throw invalidState('instance is no longer usable');
       if (this._voiceCall) return;
+      const peer = this._peer;
       const guestId = this._conn?.peer;
-      if (!guestId) throw errorInfo('not-connected', 'No guest connected');
-      const call = this._peer!.call(guestId, mic, { metadata: { type: 'voice' } });
+      if (!peer || !guestId) throw errorInfo('not-connected', 'No guest connected');
+      const call = peer.call(guestId, mic, { metadata: { type: 'voice' } });
       this._voiceCall = call;
       this.attachVoiceCall(call);
       return;

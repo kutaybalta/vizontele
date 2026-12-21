@@ -47,7 +47,9 @@ export function wrapMediaStream(stream: MediaStream, onEnded: () => void): Video
     destroy() {
       stopped = true;
       primary.removeEventListener?.('ended', handleEnded);
-      stream.getTracks().forEach((track) => track.stop());
+      stream.getTracks().forEach((track) => {
+        track.stop();
+      });
     },
   };
 }
@@ -75,7 +77,11 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
   }
 
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    URL.revokeObjectURL(url);
+    throw new Error('2d context unavailable');
+  }
   const capture = canvas as unknown as { captureStream(fps: number): MediaStream };
   const movie = capture.captureStream(30);
   const elementCapture = element as unknown as {
@@ -84,7 +90,9 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
   };
   const elementStream = elementCapture.captureStream?.() ?? elementCapture.mozCaptureStream?.();
   const audioTrack = elementStream?.getAudioTracks()[0];
-  elementStream?.getVideoTracks().forEach((track) => track.stop());
+  elementStream?.getVideoTracks().forEach((track) => {
+    track.stop();
+  });
   if (audioTrack) movie.addTrack(audioTrack); // video + audio share the element clock
 
   interface PreparedCue {
@@ -174,7 +182,9 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
       element.load();
       canvas.width = 0;
       canvas.height = 0;
-      movie.getTracks().forEach((track) => track.stop());
+      movie.getTracks().forEach((track) => {
+        track.stop();
+      });
       URL.revokeObjectURL(url);
     },
   };

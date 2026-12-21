@@ -92,8 +92,7 @@ export function isHelloError(msg: unknown): msg is HelloErrorMessage {
 export function chatWireToStore(msg: unknown): ChatMessage | null {
   const m = msg as Record<string, unknown> | null;
   if (
-    !m ||
-    m.type !== 'chat' ||
+    m?.type !== 'chat' ||
     typeof m.id !== 'string' ||
     (m.from !== 'host' && m.from !== 'guest') ||
     typeof m.text !== 'string' ||

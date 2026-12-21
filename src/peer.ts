@@ -4,6 +4,7 @@
  */
 
 import type { DataConnection, MediaConnection, Peer } from 'peerjs';
+import { resolveIceServers } from './ice.js';
 import type { WatchPartyOptions } from './types.js';
 
 /** The peer surface the rest of the library sees, kept behind `createPeer`. */
@@ -14,7 +15,7 @@ export type DataConnectionInstance = DataConnection;
 export type MediaConnectionInstance = MediaConnection;
 
 export interface PeerOptions {
-  iceServers?: RTCIceServer[];
+  iceServers?: readonly RTCIceServer[];
   peerServer?: WatchPartyOptions['peerServer'];
   debug?: boolean;
 }
@@ -27,10 +28,13 @@ export async function createPeer(id: string | undefined, options: PeerOptions): 
   if (typeof window === 'undefined') {
     throw { type: 'browser-incompatible' };
   }
-  const { Peer: PeerCtor } = await import('peerjs');
+  const [{ Peer: PeerCtor }, iceServers] = await Promise.all([
+    import('peerjs'),
+    options.iceServers ? resolveIceServers(options.iceServers) : Promise.resolve(undefined),
+  ]);
   const peerOptions = {
     debug: options.debug ? 3 : 0,
-    config: { iceServers: options.iceServers },
+    config: { iceServers },
     ...(options.peerServer ?? {}),
   };
   return id === undefined ? new PeerCtor(peerOptions) : new PeerCtor(id, peerOptions);
