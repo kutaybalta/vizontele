@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { truncateChatText } from '../src/chat.js';
 import { resolveIceServers } from '../src/ice.js';
 import { createWatchParty } from '../src/index.js';
-import { chatWireToStore, isGuestHello, isHostHello } from '../src/protocol.js';
+import { chatWireToStore, isCtrlPlayback, isGuestHello, isHostHello } from '../src/protocol.js';
 import { isIdShape, isSecretShape, parseInviteString, parseJoinInvite } from '../src/signaling.js';
 import { readHostRecord } from '../src/storage.js';
 import { parseSubtitles, parseTimestamp } from '../src/subtitles.js';
@@ -172,5 +173,58 @@ describe('fuzz & boundary regressions', () => {
         expect(c.endMs).toBeGreaterThanOrEqual(c.startMs);
       }
     }
+  });
+
+  it('rejects non-function event handlers, non-string chat text, and parses CR-only SRT', async () => {
+    const party = createWatchParty();
+    expect(() => party.on('state', null as unknown as () => void)).toThrow(TypeError);
+    expect(() => party.destroy()).not.toThrow();
+
+    expect(truncateChatText(null as unknown as string)).toBe('');
+    expect(truncateChatText(123 as unknown as string)).toBe('');
+
+    const crSrt = '1\r00:00:01,000 --> 00:00:02,000\rHello\r\r2\r00:00:03,000 --> 00:00:04,000\rWorld';
+    const cues = await parseSubtitles({
+      name: 'cr.srt',
+      text: async () => crSrt,
+    } as unknown as File);
+    expect(cues).toEqual([
+      { startMs: 1000, endMs: 2000, text: 'Hello' },
+      { startMs: 3000, endMs: 4000, text: 'World' },
+    ]);
+  });
+
+  it('handles CRLF/mixed subtitles, preserves math text, avoids tag ReDoS, and bounds playback ctrl', async () => {
+    const mixed =
+      '1\r\n00:00:01,000 --> 00:00:02,000\r\nIf x < 5 and y > 3 then <i>ok</i>\r\n\r\n' +
+      '2\r00:00:03,000 --> 00:00:04,000\r<b>Done</b>';
+    const cues = await parseSubtitles({
+      name: 'mixed.srt',
+      text: async () => mixed,
+    } as unknown as File);
+    expect(cues).toEqual([
+      { startMs: 1000, endMs: 2000, text: 'If x < 5 and y > 3 then ok' },
+      { startMs: 3000, endMs: 4000, text: 'Done' },
+    ]);
+
+    const t0 = performance.now();
+    await parseSubtitles({
+      name: 'redos.srt',
+      text: async () => `1\n00:00:01,000 --> 00:00:02,000\n${'<'.repeat(50000)}`,
+    } as unknown as File);
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    const base = {
+      type: 'ctrl',
+      op: 'playback',
+      playing: true,
+      currentTimeMs: 0,
+      durationMs: 1000,
+      playbackRate: 1,
+    };
+    expect(isCtrlPlayback({ ...base, currentTimeMs: -1 })).toBe(false);
+    expect(isCtrlPlayback({ ...base, durationMs: -5 })).toBe(false);
+    expect(isCtrlPlayback({ ...base, playbackRate: 10 })).toBe(false);
+    expect(isCtrlPlayback({ ...base, playbackRate: 0.1 })).toBe(false);
   });
 });

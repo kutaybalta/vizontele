@@ -9,14 +9,19 @@ export interface SubtitleCue {
   text: string;
 }
 
-const BLOCK_SEP_RE = /\r?\n\r?\n/;
-const LINE_SEP_RE = /\r?\n/;
+const EOL_RE = /\r\n?/g;
+const BLOCK_SEP_RE = /\n{2,}/;
 const TIMESTAMP_RE = /^(?:(\d+):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})(?=\s|$)/;
 const VTT_NOTE_RE = /^NOTE(?:\s|$)/;
+const SUBTITLE_TAG_RE = /<\/?[a-zA-Z][^<>]*>/g;
+
+function cleanCueText(raw: string): string {
+  return raw.replace(SUBTITLE_TAG_RE, '').trim();
+}
 
 /** Parse a sidecar subtitle file by extension (.srt default, .vtt supported). */
 export async function parseSubtitles(file: File): Promise<SubtitleCue[]> {
-  const text = await file.text();
+  const text = (await file.text()).replace(EOL_RE, '\n');
   return file.name.toLowerCase().endsWith('.vtt') ? parseVtt(text) : parseSrt(text);
 }
 
@@ -36,7 +41,7 @@ export function parseTimestamp(value: string): number | null {
 function parseSrt(text: string): SubtitleCue[] {
   const cues: SubtitleCue[] = [];
   for (const block of text.split(BLOCK_SEP_RE)) {
-    const lines = block.split(LINE_SEP_RE);
+    const lines = block.split('\n');
     const timeIndex = lines.findIndex((line) => line.includes('-->'));
     if (timeIndex === -1) continue;
     const timeLine = lines[timeIndex];
@@ -44,7 +49,7 @@ function parseSrt(text: string): SubtitleCue[] {
     const start = parseTimestamp(timeLine.slice(0, arrow));
     const end = parseTimestamp(timeLine.slice(arrow + 3));
     if (start == null || end == null || end < start) continue;
-    const cueText = lines.slice(timeIndex + 1).join('\n').trim();
+    const cueText = cleanCueText(lines.slice(timeIndex + 1).join('\n'));
     if (cueText) cues.push({ startMs: start, endMs: end, text: cueText });
   }
   return cues;
@@ -52,7 +57,7 @@ function parseSrt(text: string): SubtitleCue[] {
 
 function parseVtt(text: string): SubtitleCue[] {
   const cues: SubtitleCue[] = [];
-  const lines = text.split(LINE_SEP_RE);
+  const lines = text.split('\n');
   let i = 0;
   // Skip the WEBVTT header block (everything before the first blank line).
   while (i < lines.length && lines[i].trim() !== '') i++;
@@ -74,7 +79,7 @@ function parseVtt(text: string): SubtitleCue[] {
       textLines.push(lines[i]);
       i++;
     }
-    const cueText = textLines.join('\n').trim();
+    const cueText = cleanCueText(textLines.join('\n'));
     if (cueText) cues.push({ startMs: start, endMs: end, text: cueText });
   }
   return cues;

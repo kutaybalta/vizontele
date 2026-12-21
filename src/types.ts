@@ -44,6 +44,20 @@ export type StreamInfo =
   | { kind: 'video'; stream: MediaStream | null }
   | { kind: 'voice'; stream: MediaStream };
 
+export interface PlaybackState {
+  playing: boolean;
+  currentTimeMs: number;
+  durationMs: number;
+  playbackRate: number;
+}
+
+export interface ConnectionStats {
+  rttMs: number | null;
+  bitrateKbps: number | null;
+  packetLoss: number | null;
+  candidateType: 'host' | 'srflx' | 'prflx' | 'relay' | null;
+}
+
 export interface Invite {
   /** PeerJS ID: starts/ends alphanumeric; `-`/`_` allowed inside. */
   readonly id: string;
@@ -103,6 +117,7 @@ export interface WatchParty {
   // lifecycle
   host(): Promise<Invite>;
   join(invite: JoinInvite): Promise<void>;
+  kick(): void;
   destroy(): void;
 
   // read-only state
@@ -115,21 +130,25 @@ export interface WatchParty {
   loadVideo(source: File | MediaStream | null): Promise<void>;
   loadSubtitles(file: File): Promise<void>;
   clearSubtitles(): void;
+  setSubtitleOffset(ms: number): void;
   play(): void;
   pause(): void;
   seek(ms: number): void;
+  setPlaybackRate(rate: number): void;
   readonly duration: number;
   readonly currentTime: number;
 
   // voice
   enableVoice(): Promise<void>;
+  disableVoice(): void;
   setMuted(muted: boolean): void;
 
   // chat
   sendChat(text: string): void;
 
-  // quality
+  // quality & diagnostics
   setQuality(quality: Quality): void;
+  getStats(): Promise<ConnectionStats | null>;
 
   // events — on() returns an unsubscribe function
   on(event: 'state', handler: (state: State) => void): () => void;
@@ -138,4 +157,5 @@ export interface WatchParty {
   on(event: 'system', handler: (message: SystemMessage) => void): () => void;
   on(event: 'error', handler: (error: ErrorInfo) => void): () => void;
   on(event: 'remoteMuted', handler: (muted: boolean) => void): () => void;
+  on(event: 'playback', handler: (state: PlaybackState) => void): () => void;
 }

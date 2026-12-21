@@ -38,7 +38,16 @@ export interface ChatWireMessage {
 
 export type CtrlMessage =
   | { type: 'ctrl'; op: 'mic-muted'; value: boolean; ts: number }
-  | { type: 'ctrl'; op: 'video-stopped'; ts: number };
+  | { type: 'ctrl'; op: 'video-stopped'; ts: number }
+  | {
+      type: 'ctrl';
+      op: 'playback';
+      playing: boolean;
+      currentTimeMs: number;
+      durationMs: number | null;
+      playbackRate: number;
+      ts: number;
+    };
 
 export type WireMessage =
   | HelloMessage
@@ -130,4 +139,43 @@ export function isCtrlVideoStopped(
 ): msg is Extract<CtrlMessage, { op: 'video-stopped' }> {
   const m = msg as Record<string, unknown> | null;
   return !!m && m.type === 'ctrl' && m.op === 'video-stopped';
+}
+
+/** Build a `ctrl` playback sync wire message. */
+export function makeCtrlPlayback(
+  playing: boolean,
+  currentTimeMs: number,
+  durationMs: number,
+  playbackRate: number,
+): Extract<CtrlMessage, { op: 'playback' }> {
+  return {
+    type: 'ctrl',
+    op: 'playback',
+    playing,
+    currentTimeMs,
+    durationMs: Number.isFinite(durationMs) ? durationMs : null,
+    playbackRate,
+    ts: Date.now(),
+  };
+}
+
+export function isCtrlPlayback(
+  msg: unknown,
+): msg is Extract<CtrlMessage, { op: 'playback' }> {
+  const m = msg as Record<string, unknown> | null;
+  return (
+    !!m &&
+    m.type === 'ctrl' &&
+    m.op === 'playback' &&
+    typeof m.playing === 'boolean' &&
+    typeof m.currentTimeMs === 'number' &&
+    Number.isFinite(m.currentTimeMs) &&
+    m.currentTimeMs >= 0 &&
+    (m.durationMs === null ||
+      (typeof m.durationMs === 'number' && Number.isFinite(m.durationMs) && m.durationMs >= 0)) &&
+    typeof m.playbackRate === 'number' &&
+    Number.isFinite(m.playbackRate) &&
+    m.playbackRate >= 0.25 &&
+    m.playbackRate <= 4
+  );
 }

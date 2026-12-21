@@ -11,6 +11,7 @@ export interface VideoHandle {
   captureStream(): MediaStream;
   setSubtitles(cues: SubtitleCue[]): void;
   clearSubtitles(): void;
+  setSubtitleOffset?(ms: number): void;
   destroy?(): void;
 }
 
@@ -44,6 +45,7 @@ export function wrapMediaStream(stream: MediaStream, onEnded: () => void): Video
     captureStream: () => stream,
     setSubtitles() {},
     clearSubtitles() {},
+    setSubtitleOffset() {},
     destroy() {
       stopped = true;
       primary.removeEventListener?.('ended', handleEnded);
@@ -102,6 +104,7 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
   }
   let cues: PreparedCue[] = [];
   let cueIndex = 0;
+  let offsetMs = 0;
   let lastTime = -1;
   let dirty = true;
   let rafId = 0;
@@ -139,7 +142,7 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
           ctx.fillStyle = 'white';
         }
         ctx.drawImage(element, 0, 0, w, h);
-        const cue = findCue(t * 1000);
+        const cue = findCue(t * 1000 - offsetMs);
         if (cue) {
           const lineHeight = 30;
           const baseY = h - 40 - (cue.lines.length - 1) * lineHeight;
@@ -168,6 +171,11 @@ export async function loadVideoFile(file: File): Promise<VideoHandle> {
     },
     clearSubtitles() {
       cues = [];
+      cueIndex = 0;
+      dirty = true;
+    },
+    setSubtitleOffset(ms: number) {
+      offsetMs = Number.isFinite(ms) ? ms : 0;
       cueIndex = 0;
       dirty = true;
     },

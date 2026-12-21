@@ -12,17 +12,19 @@ import { DEFAULT_ICE_SERVERS } from './ice.js';
 import { createPeer } from './peer.js';
 import type { DataConnectionInstance, MediaConnectionInstance, PeerInstance } from './peer.js';
 import { HANDSHAKE_TIMEOUT_MS, HELLO_ERROR_CLOSE_MS, MAX_PENDING_CONNS } from './auth.js';
-import { truncateChatText } from './chat.js';
+import { MAX_MESSAGES, truncateChatText } from './chat.js';
 import {
   PROTOCOL_VERSION,
   chatStoreToWire,
   chatWireToStore,
   isCtrlMicMuted,
+  isCtrlPlayback,
   isCtrlVideoStopped,
   isGuestHello,
   isHelloError,
   isHostHello,
   makeCtrlMicMuted,
+  makeCtrlPlayback,
   makeCtrlVideoStopped,
   makeGuestHello,
   makeHelloError,
@@ -36,6 +38,7 @@ import { parseSubtitles } from './subtitles.js';
 import { getUserMic } from './voice.js';
 import type {
   ChatMessage,
+  ConnectionStats,
   ErrorCode,
   ErrorInfo,
   Invite,
@@ -50,6 +53,7 @@ import type {
 
 export type {
   ChatMessage,
+  ConnectionStats,
   ErrorCode,
   ErrorInfo,
   Invite,
@@ -254,6 +258,10 @@ class WatchPartyImpl implements WatchParty {
   private _videoCall: MediaConnectionInstance | null = null;
   private _loadSeq = 0;
   private _playing = false;
+  private _subtitleOffsetMs = 0;
+  private _playbackRate = 1;
+  private _voiceSeq = 0;
+  private _lastStats: { bytes: number; ts: number } | null = null;
   private _remoteMuted = false;
   private _quality: Quality;
 
@@ -649,6 +657,7 @@ class WatchPartyImpl implements WatchParty {
       this.emitSystem('joined');
       conn.on('data', (raw) => this.handleDataMessage(raw));
       this.createVideoCall(); // already playing → join mid-movie
+      this.emitPlayback();
     });
 
     conn.on('close', () => {
@@ -671,6 +680,20 @@ class WatchPartyImpl implements WatchParty {
     this.emitter.emit('remoteMuted', next);
   }
 
+  /** Append to `_messages` while capping history at `MAX_MESSAGES`. */
+  private appendMessage(message: Message): void {
+    const next = [...this._messages, message];
+    this._messages = next.length > MAX_MESSAGES ? next.slice(next.length - MAX_MESSAGES) : next;
+  }
+
+  /** Host side: send current playback state to the connected guest. */
+  private emitPlayback(): void {
+    if (this._role !== 'host' || !this._video || !this._conn || this._conn.open === false) return;
+    this._conn.send(
+      makeCtrlPlayback(this._playing, this.currentTime, this.duration, this._playbackRate),
+    );
+  }
+
   /** Dispatch post-handshake data messages: chat and `ctrl`. */
   private handleDataMessage(raw: unknown): void {
     if (isCtrlMicMuted(raw)) {
@@ -685,11 +708,22 @@ class WatchPartyImpl implements WatchParty {
       }
       return;
     }
+    if (isCtrlPlayback(raw)) {
+      if (this._role === 'guest' && !this._destroyed) {
+        this.emitter.emit('playback', {
+          playing: raw.playing,
+          currentTimeMs: raw.currentTimeMs,
+          durationMs: raw.durationMs ?? Number.NaN,
+          playbackRate: raw.playbackRate,
+        });
+      }
+      return;
+    }
     const chat = chatWireToStore(raw);
     if (chat) {
       chat.from = this._role === 'host' ? 'guest' : 'host'; // bind to remote peer's role
       chat.text = truncateChatText(chat.text); // truncate on receipt
-      this._messages = [...this._messages, chat];
+      this.appendMessage(chat);
       this.emitter.emit('chat', chat);
     }
   }
@@ -702,7 +736,7 @@ class WatchPartyImpl implements WatchParty {
       event,
       ts: Date.now(),
     };
-    this._messages = [...this._messages, message];
+    this.appendMessage(message);
     this.emitter.emit('system', message);
   }
 
@@ -710,9 +744,10 @@ class WatchPartyImpl implements WatchParty {
   private ensureMic(): Promise<MediaStream> {
     if (this._micStream) return Promise.resolve(this._micStream);
     if (!this._micPromise) {
+      const seq = this._voiceSeq;
       this._micPromise = getUserMic()
         .then((stream) => {
-          if (this._destroyed) {
+          if (this._destroyed || seq !== this._voiceSeq) {
             stream.getTracks().forEach((t) => {
               t.stop();
             });
@@ -744,7 +779,10 @@ class WatchPartyImpl implements WatchParty {
       this.setState('live');
     });
     call.on('close', () => {
-      if (this._voiceCall === call) this._voiceCall = null; // active guard resets
+      if (this._voiceCall === call) {
+        this._voiceCall = null; // active guard resets
+        this.updateMediaState();
+      }
     });
   }
 
@@ -888,6 +926,7 @@ class WatchPartyImpl implements WatchParty {
       this._playing = false;
     }
     this.setRemoteMuted(false);
+    this._lastStats = null;
     if (hadGuestVideo && !this._destroyed) {
       this.emitter.emit('stream', { kind: 'video', stream: null });
     }
@@ -985,6 +1024,7 @@ class WatchPartyImpl implements WatchParty {
       track.stop();
     });
     this._micStream = null;
+    this._lastStats = null;
     if (this._role === 'host') {
       clearHostRecord(); // destroy() is the only thing that clears the record
       hostingActive = false;
@@ -1047,6 +1087,8 @@ class WatchPartyImpl implements WatchParty {
     }
     this._video = loaded;
     this._playing = isLive;
+    if (this._subtitleOffsetMs !== 0) loaded.setSubtitleOffset?.(this._subtitleOffsetMs);
+    if (loaded.element && this._playbackRate !== 1) loaded.element.playbackRate = this._playbackRate;
     this.updateMediaState();
     this.emitter.emit('stream', { kind: 'video', stream: this._video.captureStream() });
     if (isLive) this.createVideoCall();
@@ -1071,6 +1113,15 @@ class WatchPartyImpl implements WatchParty {
     this._video?.clearSubtitles();
   }
 
+  setSubtitleOffset(ms: number): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return;
+    this._subtitleOffsetMs = Number.isFinite(ms) ? ms : 0;
+    this._video?.setSubtitleOffset?.(this._subtitleOffsetMs);
+  }
+
   play(): void {
     if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
       throw invalidState('instance is no longer usable');
@@ -1080,6 +1131,7 @@ class WatchPartyImpl implements WatchParty {
     this._playing = true;
     if (this._video.element) Promise.resolve(this._video.element.play()).catch(() => {});
     this.createVideoCall();
+    this.emitPlayback();
   }
 
   pause(): void {
@@ -1090,6 +1142,7 @@ class WatchPartyImpl implements WatchParty {
     if (!this._video?.element) return; // live streams cannot be paused
     this._playing = false;
     this._video.element.pause();
+    this.emitPlayback();
   }
 
   seek(ms: number): void {
@@ -1097,7 +1150,37 @@ class WatchPartyImpl implements WatchParty {
       throw invalidState('instance is no longer usable');
     }
     if (this._role !== 'host') return;
-    if (this._video?.element) this._video.element.currentTime = ms / 1000;
+    if (this._video?.element) {
+      this._video.element.currentTime = ms / 1000;
+      this.emitPlayback();
+    }
+  }
+
+  setPlaybackRate(rate: number): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (!Number.isFinite(rate) || rate < 0.25 || rate > 4) {
+      throw new RangeError('playbackRate must be between 0.25 and 4');
+    }
+    if (this._role !== 'host') return;
+    this._playbackRate = rate;
+    if (this._video?.element) this._video.element.playbackRate = rate;
+    this.emitPlayback();
+  }
+
+  kick(): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host' || !this._conn) return;
+    const conn = this._conn;
+    this._conn = null;
+    this._guestAdmitted = false;
+    this.closeMedia();
+    this.emitSystem('left');
+    this.setState('connecting');
+    conn.close();
   }
 
   // ── voice ────────────────────────────────────────────────────────────────
@@ -1133,6 +1216,21 @@ class WatchPartyImpl implements WatchParty {
     await this.acquireMic();
   }
 
+  disableVoice(): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    this._voiceSeq++;
+    const call = this._voiceCall;
+    this._voiceCall = null;
+    call?.close();
+    this._micStream?.getTracks().forEach((track) => {
+      track.stop();
+    });
+    this._micStream = null;
+    this.updateMediaState();
+  }
+
   setMuted(muted: boolean): void {
     if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
       throw invalidState('instance is no longer usable');
@@ -1160,13 +1258,12 @@ class WatchPartyImpl implements WatchParty {
       text: truncateChatText(text),
       ts: Date.now(),
     };
-    this._messages = [...this._messages, message];
+    this.appendMessage(message);
     this.emitter.emit('chat', message);
     this._conn?.send(chatStoreToWire(message));
   }
 
-  // ── quality ──────────────────────────────────────────────────────────────
-  // Implemented in Phase 6.
+  // ── quality & diagnostics ────────────────────────────────────────────────
 
   setQuality(quality: Quality): void {
     if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
@@ -1176,6 +1273,99 @@ class WatchPartyImpl implements WatchParty {
     if (this._quality === quality) return;
     this._quality = quality;
     this.applyBitrate();
+  }
+
+  async getStats(): Promise<ConnectionStats | null> {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    const pc =
+      this._videoCall?.peerConnection ??
+      this._voiceCall?.peerConnection ??
+      (this._conn as { peerConnection?: RTCPeerConnection } | null)?.peerConnection;
+    if (!pc?.getStats) return null;
+
+    type StatRecord = Record<string, unknown>;
+    let report: RTCStatsReport;
+    try {
+      report = await pc.getStats();
+    } catch {
+      return null;
+    }
+    let rttMs: number | null = null;
+    let candidateType: ConnectionStats['candidateType'] = null;
+    let packetLoss: number | null = null;
+    let remoteLoss: number | null = null;
+    let bytes = 0;
+    let ts = 0;
+    let hasVideoRtp = false;
+
+    for (const stat of report.values() as Iterable<StatRecord>) {
+      if (
+        stat.type === 'candidate-pair' &&
+        (stat.nominated === true || stat.state === 'succeeded')
+      ) {
+        if (
+          typeof stat.currentRoundTripTime === 'number' &&
+          Number.isFinite(stat.currentRoundTripTime) &&
+          stat.currentRoundTripTime >= 0
+        ) {
+          rttMs = Math.round(stat.currentRoundTripTime * 1000);
+        }
+        if (typeof stat.localCandidateId === 'string') {
+          const local = (report as unknown as Map<string, StatRecord>).get(stat.localCandidateId);
+          const ct = local?.candidateType;
+          if (ct === 'host' || ct === 'srflx' || ct === 'prflx' || ct === 'relay') {
+            candidateType = ct;
+          }
+        }
+      } else if (stat.type === 'outbound-rtp' || stat.type === 'inbound-rtp') {
+        const isVideo = stat.kind === 'video' || stat.mediaType === 'video';
+        const rawBytes = stat.type === 'outbound-rtp' ? stat.bytesSent : stat.bytesReceived;
+        if (
+          typeof rawBytes === 'number' &&
+          Number.isFinite(rawBytes) &&
+          rawBytes >= 0 &&
+          (isVideo || !hasVideoRtp)
+        ) {
+          if (isVideo) hasVideoRtp = true;
+          bytes = rawBytes;
+          if (
+            typeof stat.timestamp === 'number' &&
+            Number.isFinite(stat.timestamp) &&
+            stat.timestamp > 0
+          ) {
+            ts = stat.timestamp;
+          }
+        }
+        if (
+          stat.type === 'inbound-rtp' &&
+          typeof stat.packetsLost === 'number' &&
+          Number.isFinite(stat.packetsLost) &&
+          typeof stat.packetsReceived === 'number' &&
+          Number.isFinite(stat.packetsReceived) &&
+          (isVideo || packetLoss === null)
+        ) {
+          const total = stat.packetsLost + stat.packetsReceived;
+          if (total > 0) packetLoss = Math.min(1, Math.max(0, stat.packetsLost / total));
+        }
+      } else if (
+        stat.type === 'remote-inbound-rtp' &&
+        typeof stat.fractionLost === 'number' &&
+        Number.isFinite(stat.fractionLost) &&
+        (stat.kind === 'video' || remoteLoss === null)
+      ) {
+        remoteLoss = Math.min(1, Math.max(0, stat.fractionLost));
+      }
+    }
+
+    let bitrateKbps: number | null = null;
+    if (this._lastStats && ts > this._lastStats.ts && bytes >= this._lastStats.bytes) {
+      bitrateKbps = Math.round(((bytes - this._lastStats.bytes) * 8) / (ts - this._lastStats.ts));
+    }
+    if (ts > 0) this._lastStats = { bytes, ts };
+
+    return { rttMs, bitrateKbps, packetLoss: packetLoss ?? remoteLoss, candidateType };
   }
 
   // ── events ───────────────────────────────────────────────────────────────

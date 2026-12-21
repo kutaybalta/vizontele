@@ -6,6 +6,7 @@
 import type {
   ChatMessage,
   ErrorInfo,
+  PlaybackState,
   State,
   StreamInfo,
   SystemMessage,
@@ -18,6 +19,7 @@ export interface EventMap {
   system: SystemMessage;
   error: ErrorInfo;
   remoteMuted: boolean;
+  playback: PlaybackState;
 }
 
 export type EventKey = keyof EventMap;
@@ -27,6 +29,9 @@ export class Emitter {
   private readonly listeners = new Map<EventKey, Set<Handler<EventKey>>>();
 
   on<K extends EventKey>(event: K, handler: Handler<K>): () => void {
+    if (typeof handler !== 'function') {
+      throw new TypeError('event handler must be a function');
+    }
     let set = this.listeners.get(event);
     if (!set) {
       set = new Set();
