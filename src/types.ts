@@ -163,6 +163,7 @@ export interface WatchParty {
   enableVoice(): Promise<void>;
   disableVoice(): void;
   setMuted(muted: boolean): void;
+  setGuestVolume(peerId: string, volume: number): void;
 
   // chat
   sendChat(text: string): void;

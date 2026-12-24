@@ -2330,6 +2330,14 @@ class WatchPartyImpl implements WatchParty {
     }
   }
 
+  setGuestVolume(peerId: string, volume: number): void {
+    if (this._destroyed || this._state === 'failed' || this._state === 'ended') {
+      throw invalidState('instance is no longer usable');
+    }
+    if (this._role !== 'host') return;
+    this._mixer?.setGuestGain(peerId, volume);
+  }
+
   // ── chat ─────────────────────────────────────────────────────────────────
 
   sendChat(text: string): void {

@@ -276,13 +276,27 @@ describe('mix-minus voice mixer', () => {
     const connections: Array<{ from: string; to: string }> = [];
     const disconnections: Array<{ from: string; to?: string }> = [];
     let destSeq = 0;
+    const gains: Array<{ value: number }> = [];
     const fakeCtx = {
       state: 'running',
+      createGain: () => {
+        const node = {
+          gain: { value: 1 },
+          connect(dest: unknown) {
+            connections.push({ from: 'gain', to: (dest as { label?: string }).label ?? 'unknown' });
+          },
+          disconnect(dest?: unknown) {
+            disconnections.push({ from: 'gain', to: (dest as { label?: string } | undefined)?.label });
+          },
+        };
+        gains.push(node.gain);
+        return node;
+      },
       createMediaStreamSource: (stream: MediaStream) => {
         const label = (stream as unknown as { label: string }).label;
         return {
           connect(dest: unknown) {
-            connections.push({ from: label, to: (dest as { label?: string }).label ?? 'unknown' });
+            connections.push({ from: label, to: (dest as { label?: string }).label ?? 'gain' });
           },
           disconnect(dest?: unknown) {
             disconnections.push({ from: label, to: (dest as { label?: string } | undefined)?.label });
@@ -313,8 +327,13 @@ describe('mix-minus voice mixer', () => {
     expect(connections).toContainEqual({ from: 'mic-A', to: outB.label });
     expect(connections).toContainEqual({ from: 'mic-B', to: outA.label });
     expect(connections).toContainEqual({ from: 'host-mic', to: outA.label });
-    expect(connections).toContainEqual({ from: 'mic-A', to: 'dest-1' });
-    expect(connections).toContainEqual({ from: 'mic-B', to: 'dest-1' });
+    expect(connections).toContainEqual({ from: 'mic-A', to: 'gain' });
+    expect(connections).toContainEqual({ from: 'gain', to: 'dest-1' });
+
+    mixer.setGuestGain('A', 1.4);
+    expect(gains[0].value).toBe(1.4);
+    mixer.setGuestGain('A', 5);
+    expect(gains[0].value).toBe(2); // clamped
 
     mixer.removeGuest('A');
     expect(disconnections).toContainEqual({ from: 'mic-A', to: undefined });

@@ -13,6 +13,8 @@ export interface VoiceMixer {
   addGuest(peerId: string): MediaStream;
   /** Attach/replace a guest's incoming voice stream into everyone else's mix. */
   setGuestStream(peerId: string, stream: MediaStream | null): void;
+  /** Adjust how loudly the Host hears a specific guest (0..2, default 1). */
+  setGuestGain(peerId: string, gain: number): void;
   /** Tear down a guest's source + destination nodes cleanly. */
   removeGuest(peerId: string): void;
   /** Mixed stream of all guests for the Host's local <audio> element. */
@@ -25,6 +27,10 @@ interface AudioNodeLike {
   disconnect(dest?: AudioNodeLike): void;
 }
 
+interface GainNodeLike extends AudioNodeLike {
+  readonly gain: { value: number };
+}
+
 interface AudioDestLike extends AudioNodeLike {
   readonly stream: MediaStream;
 }
@@ -35,6 +41,7 @@ interface AudioContextLike {
   close?(): Promise<void>;
   createMediaStreamSource(stream: MediaStream): AudioNodeLike;
   createMediaStreamDestination(): AudioDestLike;
+  createGain?(): GainNodeLike;
 }
 
 /**
@@ -64,6 +71,8 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
 
   const guestDests = new Map<string, AudioDestLike | null>();
   const guestSources = new Map<string, AudioNodeLike>();
+  const guestHostGains = new Map<string, GainNodeLike>();
+  const guestGainValues = new Map<string, number>();
   const guestFallbackStreams = new Map<string, MediaStream>();
   const guestAudioSinks = new Map<string, HTMLAudioElement>();
   let destroyed = false;
@@ -80,7 +89,7 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
     }
   }
 
-  function connectSafe(src: AudioNodeLike | null, dest: AudioDestLike | null): void {
+  function connectSafe(src: AudioNodeLike | null, dest: AudioNodeLike | null): void {
     if (!src || !dest) return;
     try {
       src.connect(dest);
@@ -89,7 +98,7 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
     }
   }
 
-  function disconnectSafe(src: AudioNodeLike | null, dest?: AudioDestLike | null): void {
+  function disconnectSafe(src: AudioNodeLike | null, dest?: AudioNodeLike | null): void {
     if (!src) return;
     try {
       if (dest) src.disconnect(dest);
@@ -145,6 +154,11 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
         disconnectSafe(prev);
         guestSources.delete(peerId);
       }
+      const prevGain = guestHostGains.get(peerId);
+      if (prevGain) {
+        disconnectSafe(prevGain);
+        guestHostGains.delete(peerId);
+      }
       clearAudioSink(peerId);
       if (!stream || !ctx) return;
       // Chromium outputs silence for WebRTC MediaStreams in WebAudio unless also bound to a muted <audio> sink (crbug 933677).
@@ -161,10 +175,26 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
       }
       const src = ctx.createMediaStreamSource(stream);
       guestSources.set(peerId, src);
-      connectSafe(src, hostDest);
+      if (typeof ctx.createGain === 'function' && hostDest) {
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = guestGainValues.get(peerId) ?? 1;
+        guestHostGains.set(peerId, gainNode);
+        connectSafe(src, gainNode);
+        connectSafe(gainNode, hostDest);
+      } else {
+        connectSafe(src, hostDest);
+      }
       for (const [otherId, dest] of guestDests.entries()) {
         if (otherId !== peerId) connectSafe(src, dest);
       }
+    },
+
+    setGuestGain(peerId: string, gain: number): void {
+      if (destroyed) return;
+      const clamped = Number.isFinite(gain) ? Math.max(0, Math.min(2, gain)) : 1;
+      guestGainValues.set(peerId, clamped);
+      const node = guestHostGains.get(peerId);
+      if (node) node.gain.value = clamped;
     },
 
     removeGuest(peerId: string): void {
@@ -173,6 +203,12 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
         disconnectSafe(src);
         guestSources.delete(peerId);
       }
+      const gainNode = guestHostGains.get(peerId);
+      if (gainNode) {
+        disconnectSafe(gainNode);
+        guestHostGains.delete(peerId);
+      }
+      guestGainValues.delete(peerId);
       clearAudioSink(peerId);
       const dest = guestDests.get(peerId);
       if (dest) {
@@ -197,8 +233,11 @@ export function createVoiceMixer(ctxOverride?: AudioContextLike): VoiceMixer {
       hostMicSource = null;
       hostMicStream = null;
       for (const src of guestSources.values()) disconnectSafe(src);
+      for (const gainNode of guestHostGains.values()) disconnectSafe(gainNode);
       for (const peerId of [...guestAudioSinks.keys()]) clearAudioSink(peerId);
       guestSources.clear();
+      guestHostGains.clear();
+      guestGainValues.clear();
       guestDests.clear();
       guestFallbackStreams.clear();
       Promise.resolve(ctx?.close?.()).catch(() => {});
