@@ -134,7 +134,7 @@ async function setupConnectedHost() {
   const invite = await party.host();
   const conn = makeConn('guest-id');
   hostPeer.emit('connection', conn);
-  conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 1 });
+  conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 2 });
   return { party, hostPeer, conn, invite };
 }
 
@@ -225,7 +225,7 @@ describe('new features (#1–#6)', () => {
     const guest = createWatchParty();
     const joinP = guest.join(`#host-id:${SECRET}`);
     await vi.waitFor(() => expect(guestConn.send).toHaveBeenCalled());
-    guestConn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    guestConn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await joinP;
 
     const seen: PlaybackState[] = [];

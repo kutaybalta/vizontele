@@ -135,7 +135,7 @@ async function connectedHost(): Promise<{ party: WatchParty; conn: FakeConn; hos
   const invite = await party.host();
   const conn = makeConn('guest-id');
   hostPeer.emit('connection', conn);
-  conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 1 });
+  conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 2 });
   return { party, conn, hostPeer, invite };
 }
 
@@ -148,7 +148,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePee
   const pending = party.join(`#host-id:${SECRET}`);
   await flush();
   conn.emit('open');
-  conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+  conn.emit('data', { type: 'hello', role: 'host', version: 2 });
   await pending;
   return { party, guestPeer, conn };
 }
@@ -183,7 +183,7 @@ describe('Phase 4 — movie streaming', () => {
     party.play();
     expect(video.element.play).toHaveBeenCalled();
     expect(hostPeer.call).toHaveBeenCalledWith('guest-id', video._stream, {
-      metadata: { type: 'video' },
+      metadata: { type: 'video', epoch: expect.any(Number), token: expect.any(String) },
     });
   });
 
@@ -206,13 +206,22 @@ describe('Phase 4 — movie streaming', () => {
 
     const conn = makeConn('guest-id');
     hostPeer.emit('connection', conn);
-    conn.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 1 });
+    conn.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 2 });
     expect(hostPeer.call).toHaveBeenCalledTimes(1);
   });
 
   it('guest attaches the received video stream', async () => {
-    const { party, guestPeer } = await connectedGuest();
+    const { party, guestPeer, conn } = await connectedGuest();
+    conn.emit('data', {
+      type: 'topology',
+      epoch: 1,
+      parentId: 'host-id',
+      parentToken: 'tok-1',
+      children: [],
+      videoLive: true,
+    });
     const call = makeCall('video');
+    (call as { metadata: unknown }).metadata = { type: 'video', epoch: 1, token: 'tok-1' };
     guestPeer.emit('call', call);
     await flush();
     expect(call.answer).toHaveBeenCalled(); // answered with an empty stream
@@ -334,7 +343,9 @@ describe('Screen share / live MediaStream', () => {
     expect(party.currentTime).toBe(0);
     expect(party.state).toBe('live');
     expect(streams).toEqual([{ kind: 'video', stream }]);
-    expect(hostPeer.call).toHaveBeenCalledWith('guest-id', stream, { metadata: { type: 'video' } });
+    expect(hostPeer.call).toHaveBeenCalledWith('guest-id', stream, {
+      metadata: { type: 'video', epoch: expect.any(Number), token: expect.any(String) },
+    });
     // pause/seek on live stream are safe no-ops
     party.pause();
     party.seek(5000);
@@ -392,19 +403,28 @@ describe('Screen share / live MediaStream', () => {
 
     const conn1 = makeConn('guest-id');
     hostPeer.emit('connection', conn1);
-    conn1.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 1 });
+    conn1.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 2 });
     expect(hostPeer.call).toHaveBeenCalledTimes(1);
 
     conn1.emit('close');
     const conn2 = makeConn('guest-id');
     hostPeer.emit('connection', conn2);
-    conn2.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 1 });
+    conn2.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 2 });
     expect(hostPeer.call).toHaveBeenCalledTimes(2);
   });
 
   it('guest emits stream: null and returns to connected on video-stopped ctrl or call close', async () => {
     const { party, guestPeer, conn } = await connectedGuest();
+    conn.emit('data', {
+      type: 'topology',
+      epoch: 1,
+      parentId: 'host-id',
+      parentToken: 'tok-1',
+      children: [],
+      videoLive: true,
+    });
     const call = makeCall('video');
+    (call as { metadata: unknown }).metadata = { type: 'video', epoch: 1, token: 'tok-1' };
     guestPeer.emit('call', call);
     await flush();
     call.emit('stream', {});
@@ -420,15 +440,33 @@ describe('Screen share / live MediaStream', () => {
   });
 
   it('guest replaces stale video call when host switches sources', async () => {
-    const { party, guestPeer } = await connectedGuest();
+    const { party, guestPeer, conn } = await connectedGuest();
+    conn.emit('data', {
+      type: 'topology',
+      epoch: 1,
+      parentId: 'host-id',
+      parentToken: 'tok-1',
+      children: [],
+      videoLive: true,
+    });
     const call1 = makeCall('video');
+    (call1 as { metadata: unknown }).metadata = { type: 'video', epoch: 1, token: 'tok-1' };
     guestPeer.emit('call', call1);
     await flush();
     call1.emit('stream', { id: 'first' });
 
     const streams: unknown[] = [];
     party.on('stream', (s) => streams.push(s));
+    conn.emit('data', {
+      type: 'topology',
+      epoch: 2,
+      parentId: 'host-id',
+      parentToken: 'tok-2',
+      children: [],
+      videoLive: true,
+    });
     const call2 = makeCall('video');
+    (call2 as { metadata: unknown }).metadata = { type: 'video', epoch: 2, token: 'tok-2' };
     guestPeer.emit('call', call2);
     await flush();
     call2.emit('stream', { id: 'second' });
@@ -455,7 +493,9 @@ describe('Screen share / live MediaStream', () => {
     await pendingFile;
 
     expect(destroySlow).toHaveBeenCalled();
-    expect(hostPeer.call).toHaveBeenCalledWith('guest-id', stream, { metadata: { type: 'video' } });
+    expect(hostPeer.call).toHaveBeenCalledWith('guest-id', stream, {
+      metadata: { type: 'video', epoch: expect.any(Number), token: expect.any(String) },
+    });
     expect(Number.isNaN(party.duration)).toBe(true);
   });
 });

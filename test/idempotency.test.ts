@@ -81,7 +81,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; conn: FakeConn; gu
   const pending = party.join(`#host-id:${SECRET}`);
   await flush();
   conn.emit('open');
-  conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+  conn.emit('data', { type: 'hello', role: 'host', version: 2 });
   await pending;
   return { party, conn, guestPeer };
 }
@@ -101,7 +101,7 @@ describe('M4 — idempotency + terminal + destroy()', () => {
     expect(seen).toContain('connecting');
 
     conn.emit('open');
-    conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    conn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await pending;
     expect(seen).toEqual(['connecting', 'connected']);
   });
@@ -132,7 +132,7 @@ describe('M4 — idempotency + terminal + destroy()', () => {
     const p2 = party.join(`#host-id:${SECRET}`);
     await flush();
     conn.emit('open');
-    conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    conn.emit('data', { type: 'hello', role: 'host', version: 2 });
 
     await Promise.all([p1, p2]);
     expect(createPeerMock).toHaveBeenCalledTimes(1);

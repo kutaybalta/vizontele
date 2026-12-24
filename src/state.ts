@@ -10,6 +10,7 @@ import type {
   State,
   StreamInfo,
   SystemMessage,
+  TopologySnapshot,
 } from './types.js';
 
 export interface EventMap {
@@ -20,6 +21,7 @@ export interface EventMap {
   error: ErrorInfo;
   remoteMuted: boolean;
   playback: PlaybackState;
+  topology: TopologySnapshot;
 }
 
 export type EventKey = keyof EventMap;

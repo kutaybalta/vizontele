@@ -20,6 +20,21 @@ export interface PeerOptions {
   debug?: boolean;
 }
 
+function guardDataConn(conn: DataConnection): DataConnection {
+  const dc = conn as unknown as { _handleDataMessage?: (evt: unknown) => void };
+  const orig = dc._handleDataMessage;
+  if (typeof orig === 'function') {
+    dc._handleDataMessage = function guardedHandleDataMessage(evt: unknown): void {
+      try {
+        orig.call(this, evt);
+      } catch {
+        // PeerJS 1.5.5 throws TypeError on JSON `null` (`deserializedData['__peerData']`) and SyntaxError on corrupt frames.
+      }
+    };
+  }
+  return conn;
+}
+
 /**
  * Construct a PeerJS `Peer`. A lazy dynamic import keeps the browser-only
  * dependency out of the way in unit tests, which inject a mocked peer.
@@ -37,5 +52,10 @@ export async function createPeer(id: string | undefined, options: PeerOptions): 
     config: { iceServers },
     ...(options.peerServer ?? {}),
   };
-  return id === undefined ? new PeerCtor(peerOptions) : new PeerCtor(id, peerOptions);
+  const peer = id === undefined ? new PeerCtor(peerOptions) : new PeerCtor(id, peerOptions);
+  peer.on('connection', (conn) => guardDataConn(conn));
+  const origConnect = peer.connect.bind(peer);
+  peer.connect = ((peerId: string, opts?: Parameters<Peer['connect']>[1]) =>
+    guardDataConn(origConnect(peerId, opts))) as Peer['connect'];
+  return peer;
 }

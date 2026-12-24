@@ -101,7 +101,7 @@ describe('Phase 7 — guest reconnect', () => {
     const pending = party.join(`#host-id:${SECRET}`);
     await flush();
     firstConn.emit('open');
-    firstConn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    firstConn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await pending;
     expect(party.state).toBe('connected');
 
@@ -112,7 +112,7 @@ describe('Phase 7 — guest reconnect', () => {
 
     await flush();
     secondConn.emit('open');
-    secondConn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    secondConn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await flush();
     expect(party.state).toBe('connected');
     expect(guestPeer.connect).toHaveBeenCalledTimes(2);
@@ -129,7 +129,7 @@ describe('Phase 7 — guest reconnect', () => {
     const pending = party.join(`#host-id:${SECRET}`);
     await flush();
     firstConn.emit('open');
-    firstConn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    firstConn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await pending;
 
     const systems: string[] = [];

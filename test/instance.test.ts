@@ -14,9 +14,11 @@ function captureThrow(fn: () => unknown): unknown {
 }
 
 describe('M1 — options validation (programmer errors)', () => {
-  it('rejects maxGuests != 1 with RangeError', () => {
-    expect(() => createWatchParty({ maxGuests: 2 })).toThrow(RangeError);
+  it('rejects maxGuests outside 1..6 with RangeError', () => {
     expect(() => createWatchParty({ maxGuests: 0 })).toThrow(RangeError);
+    expect(() => createWatchParty({ maxGuests: 7 })).toThrow(RangeError);
+    expect(() => createWatchParty({ maxGuests: 1.5 })).toThrow(RangeError);
+    expect(() => createWatchParty({ maxGuests: -1 })).toThrow(RangeError);
   });
 
   it('rejects an invalid defaultQuality with RangeError', () => {
@@ -35,7 +37,7 @@ describe('M1 — options validation (programmer errors)', () => {
   it('accepts valid options', () => {
     expect(() =>
       createWatchParty({
-        maxGuests: 1,
+        maxGuests: 6,
         defaultQuality: 'medium',
         iceServers: [{ urls: 'stun:stun.example.com:19302' }],
       }),

@@ -102,10 +102,10 @@ describe('M3 — join() + handshake', () => {
     await flush();
     conn.emit('open');
     expect(conn.send).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'hello', role: 'guest', secret: SECRET, version: 1 }),
+      expect.objectContaining({ type: 'hello', role: 'guest', secret: SECRET, version: 2 }),
     );
 
-    conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    conn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await expect(pending).resolves.toBeUndefined();
     expect(party.state).toBe('connected');
   });
@@ -118,10 +118,10 @@ describe('M3 — join() + handshake', () => {
 
     const conn = makeConn('guest-id');
     hostPeer.emit('connection', conn);
-    conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 1 });
+    conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 2 });
 
     expect(party.state).toBe('connected');
-    expect(conn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'hello', role: 'host', version: 1 }));
+    expect(conn.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'hello', role: 'host', version: 2 }));
     expect(JSON.stringify(conn.send.mock.calls[0][0])).not.toContain('secret');
   });
 
@@ -155,20 +155,20 @@ describe('M3 — join() + handshake', () => {
     expect(party.state).toBe('failed');
   });
 
-  it('host refuses a second valid guest with room-full', async () => {
+  it('host refuses a second valid guest with room-full when maxGuests is 1', async () => {
     const hostPeer = makePeer('host-id');
     createPeerMock.mockResolvedValue(hostPeer);
-    const party = createWatchParty();
+    const party = createWatchParty({ maxGuests: 1 });
     const invite = await party.host();
 
     const first = makeConn('guest-1');
     hostPeer.emit('connection', first);
-    first.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 1 });
+    first.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 2 });
     expect(party.state).toBe('connected');
 
     const second = makeConn('guest-2');
     hostPeer.emit('connection', second);
-    second.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 1 });
+    second.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 2 });
 
     expect(second.send).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'hello-error', reason: 'room-full' }),
@@ -192,7 +192,7 @@ describe('M3 — join() + handshake', () => {
     // a later valid guest still gets the slot
     const valid = makeConn('guest-id');
     hostPeer.emit('connection', valid);
-    valid.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 1 });
+    valid.emit('data', { type: 'hello', role: 'guest', secret: party.invite!.secret, version: 2 });
     expect(party.state).toBe('connected');
   });
 
@@ -259,17 +259,17 @@ describe('M3 — join() + handshake', () => {
     expect(party.state).toBe('failed');
   });
 
-  it('host caps concurrent pending pre-auth DataConnections at 4', async () => {
+  it('host caps concurrent pending pre-auth DataConnections at 12', async () => {
     const hostPeer = makePeer('host-id');
     createPeerMock.mockResolvedValue(hostPeer);
     const party = createWatchParty();
     await party.host();
 
-    const conns = Array.from({ length: 5 }, (_, i) => makeConn(`p-${i}`));
+    const conns = Array.from({ length: 13 }, (_, i) => makeConn(`p-${i}`));
     conns.forEach((c) => hostPeer.emit('connection', c));
 
-    for (let i = 0; i < 4; i++) expect(conns[i].close).not.toHaveBeenCalled();
-    expect(conns[4].close).toHaveBeenCalled();
+    for (let i = 0; i < 12; i++) expect(conns[i].close).not.toHaveBeenCalled();
+    expect(conns[12].close).toHaveBeenCalled();
 
     // Closing one frees a pending slot
     conns[0].emit('close');

@@ -126,7 +126,7 @@ async function connectedHost(): Promise<{ party: WatchParty; conn: FakeConn; hos
   const invite = await party.host();
   const conn = makeConn('guest-id');
   hostPeer.emit('connection', conn);
-  conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 1 });
+  conn.emit('data', { type: 'hello', role: 'guest', secret: invite.secret, version: 2 });
   return { party, conn, hostPeer, invite };
 }
 
@@ -139,7 +139,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePee
   const pending = party.join(`#host-id:${SECRET}`);
   await flush();
   conn.emit('open');
-  conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+  conn.emit('data', { type: 'hello', role: 'host', version: 2 });
   await pending;
   return { party, guestPeer };
 }
@@ -271,7 +271,7 @@ describe('Phase 3 — voice', () => {
 
     // Complete handshake
     conn.emit('open');
-    conn.emit('data', { type: 'hello', role: 'host', version: 1 });
+    conn.emit('data', { type: 'hello', role: 'host', version: 2 });
     await pending;
 
     // 2. Spoofed peer ID while connected

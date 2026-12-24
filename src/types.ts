@@ -25,6 +25,7 @@ export type ErrorCode =
   | 'browser-incompatible'
   | 'secure-context-required'
   | 'room-full'
+  | 'relay-unavailable'
   | 'auth-failed'
   | 'version-mismatch'
   | 'media-error'
@@ -75,6 +76,10 @@ export interface ChatMessage {
   id: string;
   kind: 'chat';
   from: 'host' | 'guest';
+  /** Authenticated peer ID of the sender (v2 multi-guest). */
+  fromPeerId?: string;
+  /** Human-readable room label (e.g. "Host", "Guest 1"). */
+  senderLabel?: string;
   text: string;
   ts: number;
 }
@@ -83,10 +88,24 @@ export interface SystemMessage {
   id: string;
   kind: 'system';
   event: 'joined' | 'left' | 'room-full';
+  peerId?: string;
+  senderLabel?: string;
   ts: number;
 }
 
 export type Message = ChatMessage | SystemMessage;
+
+/** Public, secret-free view of the current video relay tree. */
+export interface TopologySnapshot {
+  readonly epoch: number;
+  /** Map of childPeerId -> parentPeerId (host peer ID or Tier-1 relay peer ID). */
+  readonly parents: Readonly<Record<string, string>>;
+  /** Number of currently admitted guests (0..maxGuests). */
+  readonly guestCount: number;
+}
+
+/** Maximum guests supported by the depth-2 binary relay tree (2 Tier-1 + 4 Tier-2). */
+export const MAX_SUPPORTED_GUESTS = 6;
 
 export interface WatchPartyOptions {
   /**
@@ -96,8 +115,8 @@ export interface WatchPartyOptions {
    */
   iceServers?: RTCIceServer[];
   /**
-   * Maximum simultaneous guests. v1 supports exactly 1; omit or pass 1.
-   * Any other value throws a RangeError from createWatchParty.
+   * Maximum simultaneous guests. v2 supports integers 1..6 (default 6: 2 Tier-1
+   * relays + 4 Tier-2 leaves). Any other value throws a RangeError.
    */
   maxGuests?: number;
   /** Initial quality. Default 'high'; any other value throws RangeError. */
@@ -117,14 +136,16 @@ export interface WatchParty {
   // lifecycle
   host(): Promise<Invite>;
   join(invite: JoinInvite): Promise<void>;
-  kick(): void;
+  kick(peerId?: string): void;
   destroy(): void;
 
   // read-only state
   readonly state: State;
   readonly invite: Invite | null;
+  readonly peerId: string | null;
   readonly messages: readonly Message[];
   readonly remoteMuted: boolean;
+  readonly topology: TopologySnapshot;
 
   // media (host-only)
   loadVideo(source: File | MediaStream | null): Promise<void>;
@@ -148,7 +169,7 @@ export interface WatchParty {
 
   // quality & diagnostics
   setQuality(quality: Quality): void;
-  getStats(): Promise<ConnectionStats | null>;
+  getStats(peerId?: string): Promise<ConnectionStats | null>;
 
   // events — on() returns an unsubscribe function
   on(event: 'state', handler: (state: State) => void): () => void;
@@ -158,4 +179,5 @@ export interface WatchParty {
   on(event: 'error', handler: (error: ErrorInfo) => void): () => void;
   on(event: 'remoteMuted', handler: (muted: boolean) => void): () => void;
   on(event: 'playback', handler: (state: PlaybackState) => void): () => void;
+  on(event: 'topology', handler: (snapshot: TopologySnapshot) => void): () => void;
 }

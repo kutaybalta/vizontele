@@ -12,7 +12,7 @@ export const HANDSHAKE_TIMEOUT_MS = 5000;
 export const HELLO_ERROR_CLOSE_MS = 500;
 
 /** Max concurrent unauthenticated DataConnections awaiting handshake on the host. */
-// ponytail: fixed cap; add per-peer rate limiting if rooms become publicly discoverable.
-export const MAX_PENDING_CONNS = 4;
+// ponytail: fixed cap of 12 pending handshakes; add per-peer rate limiting if rooms become publicly discoverable.
+export const MAX_PENDING_CONNS = 12;
 
 export type HelloErrorReason = HelloErrorMessage['reason'];

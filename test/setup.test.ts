@@ -8,8 +8,8 @@ afterEach(() => {
 });
 
 describe('package setup (implementation-plan steps 0.1 / 0.2)', () => {
-  it('exports PROTOCOL_VERSION = 1', () => {
-    expect(PROTOCOL_VERSION).toBe(1);
+  it('exports PROTOCOL_VERSION = 2', () => {
+    expect(PROTOCOL_VERSION).toBe(2);
   });
 
   it('exports frozen multi-provider fallback STUN defaults', () => {
