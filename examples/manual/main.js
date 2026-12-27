@@ -25,7 +25,7 @@ if (serverParam) {
 }
 
 const party = createWatchParty(options);
-window.__party = party; // debug: expose for the test driver
+window.__party = party;
 let muted = false;
 
 function showError(e) {
@@ -62,7 +62,7 @@ party.on('error', showError); // operational errors (no retry)
 
 function renderChat(text) {
   const li = document.createElement('li');
-  li.textContent = text; // XSS-safe
+  li.textContent = text;
   chatList.append(li);
   chatList.scrollTop = chatList.scrollHeight;
 }

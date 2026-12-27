@@ -1,7 +1,4 @@
-/**
- * Minimal typed event emitter. Phase 1 wires the finite-state machine on top
- * of this; the public `WatchParty.on()` delegates here.
- */
+/** Minimal typed event emitter backing `WatchParty.on()`. */
 
 import type {
   ChatMessage,

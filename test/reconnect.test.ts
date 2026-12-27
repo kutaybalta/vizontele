@@ -90,7 +90,7 @@ afterEach(() => {
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-describe('Phase 7 — guest reconnect', () => {
+describe('guest reconnect', () => {
   it('reconnects after a data-close and returns to connected', async () => {
     const firstConn = makeConn('host-id');
     const guestPeer = makePeer('guest-id');

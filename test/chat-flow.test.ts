@@ -96,7 +96,7 @@ async function connectedHost(): Promise<{ party: WatchParty; conn: FakeConn; inv
   return { party, conn, invite };
 }
 
-describe('Phase 2 — chat + system messages', () => {
+describe('chat + system messages', () => {
   it('sendChat() before connection emits not-connected and does not append', () => {
     const party = createWatchParty();
     const errors: unknown[] = [];

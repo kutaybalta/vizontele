@@ -90,7 +90,7 @@ afterEach(() => {
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-describe('M3 — join() + handshake', () => {
+describe('join() + handshake', () => {
   it('guest connects, sends hello, and resolves on a valid host hello', async () => {
     const conn = makeConn('host-id');
     const guestPeer = makePeer('guest-id');

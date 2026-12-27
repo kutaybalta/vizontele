@@ -68,7 +68,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('M2 — host()', () => {
+describe('host()', () => {
   it('resolves the invite after open, persists it, and stays connecting', async () => {
     createPeerMock.mockResolvedValue(makePeer('abc-123', { open: true }));
     const party = createWatchParty();

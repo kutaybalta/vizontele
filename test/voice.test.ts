@@ -144,7 +144,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePee
   return { party, guestPeer };
 }
 
-describe('Phase 3 — voice', () => {
+describe('voice', () => {
   it('enableVoice() before connected rejects not-connected', async () => {
     const party = createWatchParty();
     await expect(party.enableVoice()).rejects.toMatchObject({ code: 'not-connected', recoverable: true });

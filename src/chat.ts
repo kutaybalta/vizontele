@@ -1,8 +1,4 @@
-/**
- * Chat message construction and truncation. Wire <-> store mapping lives in
- * `protocol.ts`; this module owns the store-side limits and local system
- * message derivation.
- */
+/** Chat message limits and surrogate-pair-safe truncation. */
 
 export const CHAT_MAX_LENGTH = 2000;
 export const MAX_MESSAGES = 500;

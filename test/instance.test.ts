@@ -13,7 +13,7 @@ function captureThrow(fn: () => unknown): unknown {
   throw new Error('expected fn to throw');
 }
 
-describe('M1 — options validation (programmer errors)', () => {
+describe('options validation (programmer errors)', () => {
   it('rejects maxGuests outside 1..6 with RangeError', () => {
     expect(() => createWatchParty({ maxGuests: 0 })).toThrow(RangeError);
     expect(() => createWatchParty({ maxGuests: 7 })).toThrow(RangeError);
@@ -45,7 +45,7 @@ describe('M1 — options validation (programmer errors)', () => {
   });
 });
 
-describe('M1 — instance skeleton', () => {
+describe('instance skeleton', () => {
   it('starts idle with empty state', () => {
     const party = createWatchParty();
     expect(party.state).toBe('idle');

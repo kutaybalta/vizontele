@@ -138,7 +138,7 @@ async function setupConnectedHost() {
   return { party, hostPeer, conn, invite };
 }
 
-describe('new features (#1–#6)', () => {
+describe('playback, subtitle offset, stats, and kick', () => {
   it('#1 disableVoice() stops mic tracks, closes voice call, and returns live -> connected', async () => {
     const stop = vi.fn();
     getUserMicMock.mockResolvedValue({ getTracks: () => [{ stop }], getAudioTracks: () => [] });

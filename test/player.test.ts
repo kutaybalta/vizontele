@@ -153,7 +153,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; guestPeer: FakePee
   return { party, guestPeer, conn };
 }
 
-describe('Phase 4 — movie streaming', () => {
+describe('movie streaming', () => {
   it('loadVideo() loads a file, exposes duration, and emits local video stream', async () => {
     const { party } = await connectedHost();
     const video = makeVideoHandle();

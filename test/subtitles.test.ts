@@ -6,7 +6,7 @@ function fakeFile(content: string, name: string): File {
   return { text: async () => content, name } as unknown as File;
 }
 
-describe('Phase 5 — subtitle parsing', () => {
+describe('subtitle parsing', () => {
   it('parses timestamps', () => {
     expect(parseTimestamp('00:00:01,000')).toBe(1000);
     expect(parseTimestamp('00:01:02,345')).toBe(62345);

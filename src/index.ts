@@ -1,5 +1,5 @@
 /**
- * P2P Watch Party — public entry (Protocol v2: adaptive binary relay tree).
+ * Vizontele — public entry (Protocol v2: adaptive binary relay tree).
  *
  * Control & voice run in a Host-rooted Star (with Host WebAudio mix-minus for
  * voice so guests never need peer-to-peer NAT traversal to talk). Video runs in
@@ -1146,7 +1146,7 @@ class WatchPartyImpl implements WatchParty {
     }
     if (isStats(raw)) {
       const now = this.nowMs();
-      // Per-peer rate limit protects Host event loop from stats spam (C8).
+      // Per-peer rate limit protects Host event loop from stats spam.
       if (now - slot.lastStatsAt < STATS_MIN_INTERVAL_MS) return;
       slot.lastStatsAt = now;
       if (raw.rttMs > 0) slot.metrics.rttMs = raw.rttMs;

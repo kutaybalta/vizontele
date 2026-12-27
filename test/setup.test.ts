@@ -7,7 +7,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('package setup (implementation-plan steps 0.1 / 0.2)', () => {
+describe('package setup', () => {
   it('exports PROTOCOL_VERSION = 2', () => {
     expect(PROTOCOL_VERSION).toBe(2);
   });

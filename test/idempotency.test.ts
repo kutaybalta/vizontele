@@ -86,7 +86,7 @@ async function connectedGuest(): Promise<{ party: WatchParty; conn: FakeConn; gu
   return { party, conn, guestPeer };
 }
 
-describe('M4 — idempotency + terminal + destroy()', () => {
+describe('idempotency + terminal + destroy()', () => {
   it('join() emits connecting → connected', async () => {
     const conn = makeConn('host-id');
     const guestPeer = makePeer('guest-id');
