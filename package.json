@@ -1,6 +1,6 @@
 {
   "name": "vizontele",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Serverless P2P watch party library (WebRTC via PeerJS): adaptive binary relay tree for up to 6 guests, local video with burned-in subtitles, voice mixer, and chat.",
   "author": "Kutay Balta",
   "license": "MPL-2.0",
