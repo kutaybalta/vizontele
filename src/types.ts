@@ -1,9 +1,8 @@
 /**
- * P2P Watch Party — public types (v1).
+ * Vizontele — public TypeScript types.
  *
- * Single source of truth for the library surface. Matches
- * `watch-party-api.md` / `watch-party-api.d.ts`; do not hand-edit a
- * `src/index.d.ts` — declarations are generated from this file.
+ * Single source of truth for the library surface; declarations are generated
+ * from this file during build.
  */
 
 export type Quality = 'low' | 'medium' | 'high';

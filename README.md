@@ -1,17 +1,24 @@
-# Watch Party
+# Vizontele
 
-Serverless, two-user, purely static P2P watch party library (WebRTC via PeerJS).
+Serverless, purely static P2P watch party library (WebRTC via PeerJS).
 
-Headless API: the host streams a local video file with burned-in `.srt`/`.vtt`
-subtitles and bidirectional voice, plus real-time chat with a single guest.
+Headless API: a host streams a local video file with burned-in `.srt`/`.vtt`
+subtitles over an adaptive binary relay tree (up to 6 guests), with host-mixed
+bidirectional voice (including per-guest volume control) and real-time chat.
 No backend, no API keys, no UI.
+
+## Install
+
+```sh
+npm install vizontele
+```
 
 ## Usage
 
 ```ts
-import { createWatchParty } from 'watch-party';
+import { createWatchParty } from 'vizontele';
 
-const party = createWatchParty(); // optional: { iceServers, peerServer, defaultQuality, debug }
+const party = createWatchParty(); // optional: { maxGuests, iceServers, peerServer, defaultQuality, debug }
 
 party.on('stream', ({ kind, stream }) => {
   // Attach to your own <video> / <audio> element.
@@ -19,6 +26,7 @@ party.on('stream', ({ kind, stream }) => {
 });
 party.on('chat', (msg) => console.log(msg.from, msg.text));
 party.on('remoteMuted', (muted) => console.log('peer muted:', muted));
+party.on('topology', (snapshot) => console.log('guests:', snapshot.guestCount));
 party.on('error', (err) => console.error(err.code, err.message));
 
 // Host
@@ -45,4 +53,4 @@ npm run build     # emit dist/ + declarations
 
 ## License
 
-MIT
+[MPL-2.0](./LICENSE)
